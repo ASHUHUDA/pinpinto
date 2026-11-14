@@ -78,7 +78,7 @@ jobs:
       - name: Run extension E2E
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\ms-playwright
-        run: corepack.cmd pnpm run test:e2e
+        run: corepack.cmd pnpm run test:e2e:full
 
       - name: Publish GitHub Release
         shell: pwsh

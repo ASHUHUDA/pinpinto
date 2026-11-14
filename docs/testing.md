@@ -1,6 +1,14 @@
 # PinPinto Testing Guide
 
-This guide covers local verification and release gates on Windows. Daily development uses the smallest effective checks; a version release requires full browser review.
+This guide covers local verification and release gates on Windows. Daily development does not start browser review by default; use the local smoke before pushing, and run the full suite only in CI or for release gates.
+
+For a quick pre-push smoke, run the extension build plus the three-page load/CSP/progress check:
+
+```powershell
+corepack.cmd pnpm run test:e2e
+```
+
+The smoke does not start Pinterest fixtures or downloads. Heavy cases such as Blob packaging, ZIP and individual downloads, aria2, restart recovery, cancellation, and viewport interaction run in CI through the full suite.
 
 ## Browser Review Scope
 
@@ -63,7 +71,7 @@ corepack.cmd pnpm run verify
 corepack.cmd pnpm run audit:dependencies
 corepack.cmd pnpm run build:browsers
 corepack.cmd pnpm run audit:production
-corepack.cmd pnpm run test:e2e
+corepack.cmd pnpm run test:e2e:full
 git diff --check
 ```
 
@@ -73,7 +81,8 @@ What each gate proves:
 - `audit:dependencies`: installed production versions against npm bulk advisories and OSV.
 - `build:browsers`: Chrome ZIP and Firefox XPI generation.
 - `audit:production`: manifest/version/browser permissions and absence of E2E-only code in both production packages.
-- `test:e2e`: deterministic search classification, 80-image ZIP contents, manual ZIP, manual individual-file output, automatic ZIP, graceful stop, immediate cancel, Blob-backed single-image bytes, browser-settled cleanup, retry, keyboard flow, CSP, dynamic ARIA progress, and local aria2 RPC handoff (default single/manual, ambiguity, and transport replay), automatic browser ZIP despite a manual aria2 preference, secret persistence and retained password-field masking across a real browser restart, content-script isolation, clear behavior, and localized icon tooltips anchored to their SVG triggers (hover/focus, collapsed/expanded aria2 settings, narrow/short viewports, no input overlap or clipping) in Chromium.
+- `test:e2e`: the fast local smoke for extension page loading and basic semantics.
+- `test:e2e:full`: the complete deterministic suite used by CI and release gates.
 
 ## Release Publication
 
@@ -89,7 +98,7 @@ To publish the version already updated during feature delivery without increment
 corepack.cmd pnpm run release:push -- --version=1.7.2
 ```
 
-`--skip-e2e` is reserved for an explicit manual-test handoff. It skips only the local Playwright run, not the requirement for full browser review before release; the tag-triggered GitHub Release workflow still runs the complete deterministic E2E suite and will not create the Release until that gate passes. Do not use this release option as a shortcut for focused bug verification.
+`--skip-e2e` skips the full local Playwright run only when explicitly handing off browser verification; it does not replace the required full browser review before release.
 
 If an atomic push fails, rerun the same command. The script recognizes a local tag pointing at `HEAD` with no matching remote tag and retries the same version instead of incrementing again.
 

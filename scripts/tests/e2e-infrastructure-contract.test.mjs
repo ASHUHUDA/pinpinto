@@ -5,11 +5,12 @@ import { readFile } from 'node:fs/promises';
 const read = (file) => readFile(file, 'utf8');
 
 test('Playwright extension suite, production audits, documentation, and Windows CI remain wired together', async () => {
-  const [packageSource, config, fixture, spec, settingsSpec, productionAudit, productionRules, dependencyAudit, workflow, testingGuide] = await Promise.all([
+  const [packageSource, config, fixture, spec, smokeSpec, settingsSpec, productionAudit, productionRules, dependencyAudit, workflow, testingGuide] = await Promise.all([
     read('package.json'),
     read('playwright.config.ts'),
     read('e2e/fixtures/extension.ts'),
     read('e2e/download-correctness.spec.ts'),
+    read('e2e/smoke.spec.ts'),
     read('e2e/settings-controls.spec.ts'),
     read('scripts/production-audit.mjs'),
     read('scripts/production-artifact-rules.mjs'),
@@ -19,7 +20,8 @@ test('Playwright extension suite, production audits, documentation, and Windows 
   ]);
   const packageJson = JSON.parse(packageSource);
 
-  assert.equal(packageJson.scripts['test:e2e'], 'node scripts/build-e2e.mjs && playwright test');
+  assert.equal(packageJson.scripts['test:e2e'], 'node scripts/build-e2e.mjs && playwright test e2e/smoke.spec.ts');
+  assert.equal(packageJson.scripts['test:e2e:full'], 'node scripts/build-e2e.mjs && playwright test');
   assert.equal(packageJson.scripts['audit:production'], 'node scripts/production-audit.mjs');
   assert.equal(packageJson.scripts['audit:dependencies'], 'node scripts/dependency-audit.mjs');
   assert.equal(packageJson.devDependencies['@playwright/test'], '1.61.1');
@@ -40,8 +42,9 @@ test('Playwright extension suite, production audits, documentation, and Windows 
   assert.match(spec, /targetTabId:\s*tabId/);
   assert.match(spec, /\/zip\/i\.test\(download\.mime\)/);
   assert.match(spec, /pinpintoBatchTask/);
-  assert.match(spec, /cspErrors/);
-  assert.match(spec, /pinpintoProgressValues/);
+  assert.match(smokeSpec, /extension surfaces load without CSP errors/);
+  assert.match(smokeSpec, /cspErrors/);
+  assert.match(smokeSpec, /pinpintoProgressValues|progressFill/);
   assert.match(settingsSpec, /createPinterestSearchFixture\(1, 0, imageBaseUrl\)/);
   assert.match(settingsSpec, /openConnectedExtensionPage/);
   assert.match(productionAudit, /pinpinto-firefox-v/);
@@ -53,7 +56,7 @@ test('Playwright extension suite, production audits, documentation, and Windows 
   assert.match(dependencyAudit, /api\.osv\.dev\/v1\/querybatch/);
   assert.match(workflow, /runs-on:\s*windows-latest/);
   assert.match(workflow, /node-version:\s*24/);
-  for (const command of ['run verify', 'run audit:dependencies', 'run build:browsers', 'run audit:production', 'run test:e2e']) {
+  for (const command of ['run verify', 'run audit:dependencies', 'run build:browsers', 'run audit:production', 'run test:e2e:full']) {
     assert.match(workflow, new RegExp(command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
   assert.match(workflow, /playwright install chromium/);

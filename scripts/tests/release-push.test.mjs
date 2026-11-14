@@ -40,8 +40,8 @@ test('repository source versions remain synchronized with package.json', async (
 });
 
 test('release gates include E2E by default and allow the explicit manual-test handoff', () => {
-  assert.equal(getReleaseCommands(false).some((args) => args.includes('test:e2e')), true);
-  assert.equal(getReleaseCommands(true).some((args) => args.includes('test:e2e')), false);
+  assert.equal(getReleaseCommands(false).some((args) => args.includes('test:e2e:full')), true);
+  assert.equal(getReleaseCommands(true).some((args) => args.includes('test:e2e:full')), false);
 });
 
 test('tag state distinguishes new, retryable, published, and conflicting releases', () => {
@@ -61,7 +61,7 @@ test('package script and tag workflow keep release publication wired together', 
   assert.match(workflow, /tags:\s*\['v\*\.\*\.\*'\]/);
   assert.match(workflow, /contents:\s*write/);
   assert.match(workflow, /run verify/);
-  assert.match(workflow, /run test:e2e/);
+  assert.match(workflow, /run test:e2e:full/);
   assert.match(workflow, /gh release create/);
   assert.match(workflow, /pinpinto-chrome-v/);
   assert.match(workflow, /pinpinto-firefox-v/);

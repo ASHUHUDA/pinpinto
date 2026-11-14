@@ -68,8 +68,11 @@ corepack.cmd pnpm run audit:dependencies
 # install Chromium before the first end-to-end run
 corepack.cmd pnpm exec playwright install chromium
 
-# full deterministic E2E before release (not the default for a single bug)
+# quick pre-push smoke (extension pages, CSP, basic progress semantics)
 corepack.cmd pnpm run test:e2e
+
+# full deterministic extension E2E before release
+corepack.cmd pnpm run test:e2e:full
 
 # release preflight and local release commands
 corepack.cmd pnpm run release:preflight

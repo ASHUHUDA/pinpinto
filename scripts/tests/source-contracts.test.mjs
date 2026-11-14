@@ -220,7 +220,7 @@ test('root AGENTS.md captures project gates and automatic batch contract terms',
 
   for (const expected of [
     'corepack.cmd pnpm run verify',
-    'corepack.cmd pnpm run test:e2e',
+    'corepack.cmd pnpm run test:e2e:full',
     'git diff --check',
     'src/content/auto-batch-session.ts',
     'src/background/batch-coordinator.ts',

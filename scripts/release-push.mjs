@@ -58,7 +58,7 @@ export function getReleaseCommands(skipE2E = false) {
     ['pnpm', 'run', 'build:browsers'],
     ['pnpm', 'run', 'audit:production']
   ];
-  if (!skipE2E) commands.push(['pnpm', 'run', 'test:e2e']);
+  if (!skipE2E) commands.push(['pnpm', 'run', 'test:e2e:full']);
   return commands;
 }
 

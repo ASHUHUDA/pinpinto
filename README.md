@@ -68,8 +68,11 @@ corepack.cmd pnpm run audit:dependencies
 # 首次端到端测试前安装 Chromium
 corepack.cmd pnpm exec playwright install chromium
 
-# 发布前全量确定性扩展端到端测试（非单项 bug 的默认验证）
+# 推送前快速 smoke（扩展页面加载、CSP、基础进度语义）
 corepack.cmd pnpm run test:e2e
+
+# 发布前完整确定性扩展端到端测试
+corepack.cmd pnpm run test:e2e:full
 
 # 发布预检与本地发布命令
 corepack.cmd pnpm run release:preflight

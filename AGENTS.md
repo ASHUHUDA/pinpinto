@@ -97,7 +97,7 @@ corepack.cmd pnpm run verify
 corepack.cmd pnpm run audit:dependencies
 corepack.cmd pnpm run build:browsers
 corepack.cmd pnpm run audit:production
-corepack.cmd pnpm run test:e2e
+corepack.cmd pnpm run test:e2e:full
 git diff --check
 ```
 
