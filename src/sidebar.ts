@@ -13,6 +13,7 @@ import { type BatchTaskSnapshot } from './shared/batch-task';
 import {
     SIDEBAR_TARGET_TAB_KEY,
     applyBatchTaskSnapshotToPanel,
+    applyLoadedPanelSettings,
     applyStaticTranslations,
     bindButtonPressFeedback,
     bindNumericAutoBatchInput,
@@ -56,6 +57,7 @@ class PinVaultProSidebar {
     translations: typeof SIDEBAR_STATUS_TRANSLATIONS = SIDEBAR_STATUS_TRANSLATIONS;
     staticTranslations: typeof SIDEBAR_STATIC_TRANSLATIONS = SIDEBAR_STATIC_TRANSLATIONS;
     batchTaskClient: BatchTaskClient;
+    dirtySettings: Set<string> = new Set();
 
     constructor() {
         this.batchTaskClient = new BatchTaskClient((snapshot) => this.applyBatchTaskSnapshot(snapshot));
@@ -63,12 +65,16 @@ class PinVaultProSidebar {
     }
 
     async init() {
-        await this.loadSettings();
         this.setupEventListeners();
         setVersionBadge();
         bindButtonPressFeedback();
         this.applyLanguage();
-        await bindAria2Controls(() => this.language);
+        const aria2Init = bindAria2Controls(() => this.language);
+        await this.loadSettings();
+        if (!this.dirtySettings.has('language')) {
+            this.applyLanguage();
+        }
+        await aria2Init;
         await this.checkPinterestStatus();
 
         this.statsUpdateTimer = window.setInterval(() => {
@@ -92,6 +98,7 @@ class PinVaultProSidebar {
         });
 
         document.getElementById('languageToggleBtn')?.addEventListener('click', async () => {
+            this.dirtySettings.add('language');
             this.language = this.language === 'en' ? 'zh' : 'en';
             await this.saveSetting('language', this.language);
             this.applyLanguage();
@@ -110,14 +117,21 @@ class PinVaultProSidebar {
         });
 
         document.getElementById('autoScrollToggle')?.addEventListener('change', (e) => {
+            this.dirtySettings.add('autoScroll');
             void this.toggleAutoScroll((e.target as HTMLInputElement).checked);
         });
 
         document.getElementById('autoBatchToggle')?.addEventListener('change', (e) => {
+            this.dirtySettings.add('autoBatchDownload');
+            this.dirtySettings.add('autoScroll');
             void this.toggleAutoBatchDownload((e.target as HTMLInputElement).checked);
         });
-        bindNumericAutoBatchInput('autoBatchLimit', (value) => this.saveAutoBatchLimit(value));
-        bindNumericAutoBatchInput('autoBatchTotalBatches', (value) => this.saveAutoBatchTotalBatches(value));
+        bindNumericAutoBatchInput('autoBatchLimit', (value) => this.saveAutoBatchLimit(value), () => {
+            this.dirtySettings.add('autoBatchLimit');
+        });
+        bindNumericAutoBatchInput('autoBatchTotalBatches', (value) => this.saveAutoBatchTotalBatches(value), () => {
+            this.dirtySettings.add('autoBatchTotalBatches');
+        });
         document.getElementById('downloadAsZip')?.addEventListener('change', (e) => {
             void this.saveSetting('downloadAsZip', (e.target as HTMLInputElement).checked);
         });
@@ -319,16 +333,20 @@ class PinVaultProSidebar {
                 ...SHARED_DOWNLOAD_SETTINGS_DEFAULTS
             });
 
-            this.language = normalizeLanguage(settings.language);
-
-            (document.getElementById('highQuality') as HTMLInputElement).checked = settings.highQuality !== false;
-            (document.getElementById('autoScrollToggle') as HTMLInputElement).checked = settings.autoScroll === true;
-            (document.getElementById('downloadAsZip') as HTMLInputElement).checked = normalizeDownloadAsZip(settings.downloadAsZip);
-            (document.getElementById('singleImageDownloadMethod') as HTMLSelectElement).value = normalizeSingleImageDownloadMethod(settings.singleImageDownloadMethod);
-
-            this.setAutoBatchUi(settings.autoBatchDownload === true);
-            syncAutoBatchLimitInput(settings.autoBatchLimit);
-            syncAutoBatchTotalBatchesInput(settings.autoBatchTotalBatches);
+            applyLoadedPanelSettings({
+                language: normalizeLanguage(settings.language),
+                highQuality: settings.highQuality !== false,
+                autoScroll: settings.autoScroll === true,
+                autoBatchDownload: settings.autoBatchDownload === true,
+                downloadAsZip: normalizeDownloadAsZip(settings.downloadAsZip),
+                singleImageDownloadMethod: normalizeSingleImageDownloadMethod(settings.singleImageDownloadMethod),
+                autoBatchLimit: settings.autoBatchLimit,
+                autoBatchTotalBatches: settings.autoBatchTotalBatches
+            }, this.dirtySettings, {
+                setLanguage: (language) => { this.language = language; },
+                setAutoBatchUi: (enabled) => this.setAutoBatchUi(enabled),
+                setAutoScrollUi: (enabled) => this.setAutoScrollUi(enabled)
+            });
         } catch (error) {
             console.error('Error loading settings:', error);
         }
@@ -347,6 +365,7 @@ class PinVaultProSidebar {
     }
 
     async saveSetting(key: string, value: unknown) {
+        this.dirtySettings.add(key);
         try {
             await chrome.storage.sync.set({ [key]: value });
         } catch (error) {

@@ -98,11 +98,13 @@ export function syncAutoBatchTotalBatchesInput(value: unknown): number {
 
 export function bindNumericAutoBatchInput(
     id: string,
-    onCommit: (value: string) => void | Promise<void>
+    onCommit: (value: string) => void | Promise<void>,
+    onInput?: () => void
 ): void {
     const input = document.getElementById(id) as HTMLInputElement | null;
     if (!input) return;
     input.addEventListener('input', () => {
+        onInput?.();
         input.value = input.value.replace(/\D/g, '').slice(0, 4);
     });
     input.addEventListener('change', () => {
@@ -157,5 +159,52 @@ export function applyBatchTaskSnapshotToPanel(
         void panel.saveSetting('autoScroll', continueAutoScroll);
         void panel.saveSetting('autoBatchDownload', false);
         void panel.refreshStats();
+    }
+}
+
+export function applyLoadedPanelSettings(
+    settings: {
+        language: SupportedLanguage;
+        highQuality: boolean;
+        autoScroll: boolean;
+        autoBatchDownload: boolean;
+        downloadAsZip: boolean;
+        singleImageDownloadMethod: string;
+        autoBatchLimit: unknown;
+        autoBatchTotalBatches: unknown;
+    },
+    dirtySettings: Set<string>,
+    handlers: {
+        setLanguage: (language: SupportedLanguage) => void;
+        setAutoBatchUi: (enabled: boolean) => void;
+        setAutoScrollUi: (enabled: boolean) => void;
+    }
+): void {
+    if (!dirtySettings.has('language')) {
+        handlers.setLanguage(settings.language);
+    }
+    if (!dirtySettings.has('highQuality')) {
+        const highQualityEl = document.getElementById('highQuality') as HTMLInputElement | null;
+        if (highQualityEl) highQualityEl.checked = settings.highQuality;
+    }
+    if (!dirtySettings.has('downloadAsZip')) {
+        const downloadAsZipEl = document.getElementById('downloadAsZip') as HTMLInputElement | null;
+        if (downloadAsZipEl) downloadAsZipEl.checked = settings.downloadAsZip;
+    }
+    if (!dirtySettings.has('singleImageDownloadMethod')) {
+        const methodEl = document.getElementById('singleImageDownloadMethod') as HTMLSelectElement | null;
+        if (methodEl) methodEl.value = settings.singleImageDownloadMethod;
+    }
+    if (!dirtySettings.has('autoBatchDownload')) {
+        handlers.setAutoBatchUi(settings.autoBatchDownload);
+    }
+    if (!dirtySettings.has('autoBatchLimit')) {
+        syncAutoBatchLimitInput(settings.autoBatchLimit);
+    }
+    if (!dirtySettings.has('autoBatchTotalBatches')) {
+        syncAutoBatchTotalBatchesInput(settings.autoBatchTotalBatches);
+    }
+    if (!dirtySettings.has('autoScroll')) {
+        handlers.setAutoScrollUi(settings.autoScroll);
     }
 }

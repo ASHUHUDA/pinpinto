@@ -198,3 +198,100 @@ test('unrelated browser downloads do not consume queued PinPinto filenames', asy
   });
   assert.deepEqual(tabQueryCalls, []);
 });
+
+test('onInstalled preserves pre-seeded or concurrently updated sync settings and acknowledges pageStatsChanged', async () => {
+  installMinimalDom();
+  globalThis.setTimeout = nodeSetTimeout;
+  globalThis.clearTimeout = nodeClearTimeout;
+
+  let onInstalledListener;
+  let onMessageListener;
+  const syncChangedListeners = new Set();
+  const syncStore = { singleImageDownloadMethod: 'browser' };
+  const setCalls = [];
+  const warnMessages = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => {
+    warnMessages.push(args.join(' '));
+  };
+
+  try {
+    globalThis.chrome = {
+      runtime: {
+        id: 'pinpinto-test',
+        onInstalled: { addListener(listener) { onInstalledListener = listener; } },
+        onMessage: { addListener(listener) { onMessageListener = listener; } },
+        async sendMessage() {}
+      },
+      tabs: {
+        onUpdated: { addListener() {} },
+        onRemoved: { addListener() {} },
+        async query() { return []; },
+        async sendMessage() {}
+      },
+      contextMenus: {
+        removeAll(callback) { callback?.(); },
+        create() {},
+        onClicked: { addListener() {} }
+      },
+      downloads: {
+        onChanged: { addListener() {} },
+        onDeterminingFilename: { addListener() {} }
+      },
+      sidePanel: { setPanelBehavior() {} },
+      storage: {
+        onChanged: {
+          addListener(listener) { syncChangedListeners.add(listener); },
+          removeListener(listener) { syncChangedListeners.delete(listener); }
+        },
+        sync: {
+          async get(keys) {
+            const requested = Array.isArray(keys) ? keys : Object.keys(keys ?? {});
+            const result = {};
+            for (const key of requested) {
+              if (Object.hasOwn(syncStore, key)) {
+                result[key] = syncStore[key];
+              }
+            }
+            // Simulate concurrent seedSettings write while onInstalled is awaiting storage.sync.get.
+            syncStore.downloadAsZip = false;
+            for (const listener of syncChangedListeners) {
+              listener({ downloadAsZip: { newValue: false } }, 'sync');
+            }
+            return result;
+          },
+          async set(patch) {
+            setCalls.push(patch);
+            Object.assign(syncStore, patch);
+          },
+          async remove() {}
+        },
+        local: { async get() { return {}; }, async set() {} },
+        session: { async get() { return {}; }, async set() {} }
+      },
+      scripting: { async executeScript() { return [{ result: true }]; } }
+    };
+
+    await loadTsModule('src/background.ts');
+    assert.equal(typeof onInstalledListener, 'function');
+
+    onInstalledListener({ reason: 'install' });
+    await new Promise((resolve) => nodeSetTimeout(resolve, 10));
+
+    assert.equal(syncStore.singleImageDownloadMethod, 'browser');
+    assert.equal(syncStore.downloadAsZip, false);
+    assert.equal(setCalls.length, 1);
+    assert.equal(Object.hasOwn(setCalls[0], 'singleImageDownloadMethod'), false);
+    assert.equal(Object.hasOwn(setCalls[0], 'downloadAsZip'), false);
+    assert.equal(setCalls[0].language, 'en');
+    assert.equal(syncChangedListeners.size, 0);
+
+    const statsAck = await new Promise((resolve) => {
+      onMessageListener({ action: 'pageStatsChanged', total: 4, selectedCount: 2 }, {}, resolve);
+    });
+    assert.deepEqual(statsAck, { received: true });
+    assert.equal(warnMessages.some((msg) => msg.includes('pageStatsChanged')), false);
+  } finally {
+    console.warn = originalWarn;
+  }
+});

@@ -14,6 +14,7 @@ import { type BatchTaskSnapshot } from './shared/batch-task';
 import {
     SIDEBAR_TARGET_TAB_KEY,
     applyBatchTaskSnapshotToPanel,
+    applyLoadedPanelSettings,
     applyStaticTranslations,
     bindButtonPressFeedback,
     bindNumericAutoBatchInput,
@@ -62,6 +63,7 @@ class PinVaultProPopup {
     translations: typeof POPUP_STATUS_TRANSLATIONS;
     staticTranslations: typeof POPUP_STATIC_TRANSLATIONS;
     batchTaskClient: BatchTaskClient;
+    dirtySettings: Set<string>;
 
     constructor() {
         this.selectedImages = new Set();
@@ -74,39 +76,52 @@ class PinVaultProPopup {
         this.language = DEFAULT_LANGUAGE;
         this.translations = POPUP_STATUS_TRANSLATIONS;
         this.staticTranslations = POPUP_STATIC_TRANSLATIONS;
+        this.dirtySettings = new Set();
         this.batchTaskClient = new BatchTaskClient((snapshot) => this.applyBatchTaskSnapshot(snapshot));
 
         void this.init();
     }
 
     async init() {
-        await this.loadSettings();
         this.setupEventListeners();
         setVersionBadge();
         bindButtonPressFeedback();
         this.updateLanguage();
-        await bindAria2Controls(() => this.language);
+        const aria2Init = bindAria2Controls(() => this.language);
+        await this.loadSettings();
+        if (!this.dirtySettings.has('language')) {
+            this.updateLanguage();
+        }
+        await aria2Init;
         await this.checkPinterestConnection();
         this.setupPeriodicUpdates();
         await this.batchTaskClient.restore();
     }
 
     async loadSettings() {
-        const settings = (await chrome.storage.sync.get({
-            language: 'en',
-            ...SHARED_DOWNLOAD_SETTINGS_DEFAULTS
-        })) as PopupSettings;
+        try {
+            const settings = (await chrome.storage.sync.get({
+                language: 'en',
+                ...SHARED_DOWNLOAD_SETTINGS_DEFAULTS
+            })) as PopupSettings;
 
-        this.language = normalizeLanguage(settings.language);
-        (document.getElementById('highQuality') as HTMLInputElement).checked = settings.highQuality;
-        (document.getElementById('autoScrollToggle') as HTMLInputElement).checked = settings.autoScroll;
-        (document.getElementById('downloadAsZip') as HTMLInputElement).checked = normalizeDownloadAsZip(settings.downloadAsZip);
-        (document.getElementById('singleImageDownloadMethod') as HTMLSelectElement).value = normalizeSingleImageDownloadMethod(settings.singleImageDownloadMethod);
-
-        this.setAutoBatchUi(settings.autoBatchDownload);
-        syncAutoBatchLimitInput(settings.autoBatchLimit);
-        syncAutoBatchTotalBatchesInput(settings.autoBatchTotalBatches);
-        this.setAutoScrollUi(settings.autoScroll);
+            applyLoadedPanelSettings({
+                language: normalizeLanguage(settings.language),
+                highQuality: settings.highQuality !== false,
+                autoScroll: settings.autoScroll === true,
+                autoBatchDownload: settings.autoBatchDownload === true,
+                downloadAsZip: normalizeDownloadAsZip(settings.downloadAsZip),
+                singleImageDownloadMethod: normalizeSingleImageDownloadMethod(settings.singleImageDownloadMethod),
+                autoBatchLimit: settings.autoBatchLimit,
+                autoBatchTotalBatches: settings.autoBatchTotalBatches
+            }, this.dirtySettings, {
+                setLanguage: (language) => { this.language = language; },
+                setAutoBatchUi: (enabled) => this.setAutoBatchUi(enabled),
+                setAutoScrollUi: (enabled) => this.setAutoScrollUi(enabled)
+            });
+        } catch (error) {
+            console.error('Error loading settings:', error);
+        }
     }
 
     setupEventListeners() {
@@ -130,14 +145,21 @@ class PinVaultProPopup {
         bindSettingsMenuDismiss(() => this.closeSettingsMenu());
 
         document.getElementById('autoScrollToggle')?.addEventListener('change', (e) => {
+            this.dirtySettings.add('autoScroll');
             void this.toggleAutoScroll((e.target as HTMLInputElement).checked);
         });
 
         document.getElementById('autoBatchToggle')?.addEventListener('change', (e) => {
+            this.dirtySettings.add('autoBatchDownload');
+            this.dirtySettings.add('autoScroll');
             void this.toggleAutoBatchDownload((e.target as HTMLInputElement).checked);
         });
-        bindNumericAutoBatchInput('autoBatchLimit', (value) => this.saveAutoBatchLimit(value));
-        bindNumericAutoBatchInput('autoBatchTotalBatches', (value) => this.saveAutoBatchTotalBatches(value));
+        bindNumericAutoBatchInput('autoBatchLimit', (value) => this.saveAutoBatchLimit(value), () => {
+            this.dirtySettings.add('autoBatchLimit');
+        });
+        bindNumericAutoBatchInput('autoBatchTotalBatches', (value) => this.saveAutoBatchTotalBatches(value), () => {
+            this.dirtySettings.add('autoBatchTotalBatches');
+        });
 
         document.getElementById('stopScrollBtn')?.addEventListener('click', () => this.stopAutoScroll());
         document.getElementById('downloadBtn')?.addEventListener('click', () => this.startDownload());
@@ -180,6 +202,7 @@ class PinVaultProPopup {
     }
 
     async toggleLanguage() {
+        this.dirtySettings.add('language');
         this.language = this.language === 'en' ? 'zh' : 'en';
         await this.saveSetting('language', this.language);
         this.updateLanguage();
@@ -355,6 +378,7 @@ class PinVaultProPopup {
     }
 
     async saveSetting(key: string, value: unknown) {
+        this.dirtySettings.add(key);
         await chrome.storage.sync.set({ [key]: value });
     }
 
@@ -442,9 +466,13 @@ class PinVaultProPopup {
 }
 
 let popupInstance: PinVaultProPopup;
-document.addEventListener('DOMContentLoaded', () => {
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+        popupInstance = new PinVaultProPopup();
+    });
+} else {
     popupInstance = new PinVaultProPopup();
-});
+}
 
 chrome.runtime.onMessage.addListener((message, sender) => {
     if (!popupInstance) return;

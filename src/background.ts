@@ -159,7 +159,7 @@ class PinVaultProBackground {
 
     setupEventListeners() {
         chrome.runtime.onInstalled.addListener((details) => {
-            this.handleInstallation(details);
+            void this.handleInstallation(details);
         });
 
         chrome.runtime.onMessage.addListener((request: BackgroundRequest, sender, sendResponse) => {
@@ -219,9 +219,9 @@ class PinVaultProBackground {
         }
     }
 
-    handleInstallation(details: chrome.runtime.InstalledDetails) {
+    async handleInstallation(details: chrome.runtime.InstalledDetails) {
         if (details.reason === 'install') {
-            chrome.storage.sync.set({
+            const defaults = {
                 language: 'en',
                 filenameFormat: 'title_date',
                 highQuality: true,
@@ -231,7 +231,34 @@ class PinVaultProBackground {
                 batchDownloadMethod: 'browser',
                 maxConcurrentDownloads: 3,
                 downloadPath: ''
-            });
+            };
+            const changedDuringInstall = new Set<string>();
+            const trackSyncChange = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+                if (areaName !== 'sync') return;
+                for (const key of Object.keys(changes)) {
+                    changedDuringInstall.add(key);
+                }
+            };
+            const storageOnChanged = chrome.storage?.onChanged;
+            if (typeof storageOnChanged?.addListener === 'function') {
+                storageOnChanged.addListener(trackSyncChange);
+            }
+            try {
+                const existing = await chrome.storage.sync.get(Object.keys(defaults));
+                const missing: Record<string, unknown> = {};
+                for (const [key, value] of Object.entries(defaults)) {
+                    if (!Object.prototype.hasOwnProperty.call(existing, key) && !changedDuringInstall.has(key)) {
+                        missing[key] = value;
+                    }
+                }
+                if (Object.keys(missing).length > 0) {
+                    await chrome.storage.sync.set(missing);
+                }
+            } finally {
+                if (typeof storageOnChanged?.removeListener === 'function') {
+                    storageOnChanged.removeListener(trackSyncChange);
+                }
+            }
 
             console.log('PinPinto installed successfully!');
         } else if (details.reason === 'update') {
@@ -342,6 +369,10 @@ class PinVaultProBackground {
 
                 case 'cancelCurrentBatch':
                     sendResponse({ success: await this.batchCoordinator.cancel(request.jobId) });
+                    break;
+
+                case 'pageStatsChanged':
+                    sendResponse({ received: true });
                     break;
 
                 default:

@@ -154,3 +154,97 @@ for (const surface of ['popup', 'sidebar']) {
     assert.equal(starts[0].settings.downloadAsZip, false);
   });
 }
+
+test('popup binds settings button synchronously before pending storage hydration and protects dirty edits', async () => {
+  const elements = new Map();
+  const makeElement = (id) => {
+    const listeners = new Map();
+    const attrs = new Map();
+    if (id === 'settingsMenu') attrs.set('hidden', '');
+    if (id === 'settingsBtn') attrs.set('aria-expanded', 'false');
+    return {
+      id,
+      checked: false,
+      disabled: false,
+      value: 'aria2',
+      textContent: '',
+      dataset: {},
+      classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+      style: {},
+      addEventListener(event, fn) { listeners.set(event, fn); },
+      hasAttribute(name) { return attrs.has(name); },
+      setAttribute(name, val) { attrs.set(name, String(val)); },
+      removeAttribute(name) { attrs.delete(name); },
+      getAttribute(name) { return attrs.get(name) ?? null; },
+      contains() { return false; },
+      fire(event, payload = { preventDefault() {}, stopPropagation() {} }) {
+        return listeners.get(event)?.(payload);
+      }
+    };
+  };
+  for (const id of [
+    'settingsBtn', 'settingsMenu', 'languageToggleBtn', 'currentLanguageLabel',
+    'highQuality', 'autoScrollToggle', 'autoBatchToggle', 'downloadAsZip',
+    'singleImageDownloadMethod', 'autoBatchLimit', 'autoBatchTotalBatches',
+    'statusText', 'connectionStatus', 'statusIndicator', 'mainContent', 'notPinterest'
+  ]) {
+    elements.set(id, makeElement(id));
+  }
+
+  let resolveSyncGet;
+  const syncGetGate = new Promise((resolve) => { resolveSyncGet = resolve; });
+
+  globalThis.document = {
+    readyState: 'complete',
+    documentElement: { lang: 'en' },
+    addEventListener() {},
+    querySelectorAll() { return []; },
+    getElementById(id) { return elements.get(id) ?? null; }
+  };
+  globalThis.window = globalThis;
+  globalThis.setInterval = () => 1;
+  globalThis.clearInterval = () => {};
+  globalThis.chrome = {
+    runtime: {
+      getManifest: () => ({ version: '1.9.1' }),
+      onMessage: { addListener() {} },
+      async sendMessage() { return null; }
+    },
+    tabs: { async query() { return []; } },
+    storage: {
+      sync: {
+        get: () => syncGetGate,
+        async set() {}
+      },
+      local: { async get() { return {}; }, async set() {} }
+    }
+  };
+
+  await loadTsModule('src/popup.ts');
+
+  // Even before storage.sync.get resolves, clicking #settingsBtn opens the menu immediately.
+  elements.get('settingsBtn').fire('click');
+  assert.equal(elements.get('settingsBtn').getAttribute('aria-expanded'), 'true');
+  assert.equal(elements.get('settingsMenu').hasAttribute('hidden'), false);
+
+  // Changing singleImageDownloadMethod before hydration completes marks it dirty and keeps 'browser'.
+  elements.get('singleImageDownloadMethod').value = 'browser';
+  elements.get('singleImageDownloadMethod').fire('change', {
+    target: elements.get('singleImageDownloadMethod')
+  });
+
+  resolveSyncGet({
+    language: 'zh',
+    highQuality: true,
+    autoScroll: false,
+    autoBatchDownload: false,
+    downloadAsZip: true,
+    singleImageDownloadMethod: 'aria2',
+    autoBatchLimit: 100,
+    autoBatchTotalBatches: 0
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(elements.get('singleImageDownloadMethod').value, 'browser');
+  assert.equal(globalThis.document.documentElement.lang, 'zh-CN');
+});

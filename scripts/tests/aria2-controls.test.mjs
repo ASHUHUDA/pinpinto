@@ -123,3 +123,67 @@ test('automatic label describes browser ZIP even when manual batch preference is
   h.updateAria2ModeLabels('zh');
   assert.equal(h.elements.get('autoBatchLabel').textContent, '自动下载（ZIP）');
 });
+
+test('late initial config load never drops immediate Save & test clicks or overwrites edited endpoint and secret', async () => {
+  const elements = new Map();
+  const requests = [];
+  for (const id of ['batchDownloadMethod', 'autoBatchLabel', 'downloadAsZip', 'aria2Endpoint', 'aria2Secret', 'aria2ClearSecret', 'aria2TestBtn', 'aria2Status', 'aria2MotrixBtn']) {
+    const listeners = new Map();
+    elements.set(id, {
+      value: id === 'aria2Endpoint' ? 'http://127.0.0.1:6800/jsonrpc' : '',
+      checked: false,
+      disabled: false,
+      textContent: '',
+      selected: false,
+      addEventListener(event, listener) { listeners.set(event, listener); },
+      select() { this.selected = true; },
+      async fire(event) { await listeners.get(event)?.(); },
+      async fill(value) { this.value = value; await this.fire('input'); }
+    });
+  }
+
+  let resolveMethodSync;
+  const methodSyncGate = new Promise((resolve) => { resolveMethodSync = resolve; });
+  let resolveConfig;
+  const configGate = new Promise((resolve) => { resolveConfig = resolve; });
+
+  globalThis.document = { getElementById: (id) => elements.get(id) ?? null };
+  globalThis.chrome = {
+    storage: {
+      sync: {
+        get: () => methodSyncGate,
+        async set() {}
+      }
+    },
+    permissions: { async request() { return true; } },
+    runtime: {
+      async sendMessage(request) {
+        if (request.action === 'getAria2Config') return configGate;
+        requests.push(request);
+        return { success: true, version: '1.37.0', hasSecret: true };
+      }
+    }
+  };
+
+  const { bindAria2Controls } = await loadTsModule('src/shared/aria2-controls.ts');
+  const bindPromise = bindAria2Controls(() => 'en');
+
+  // Simulate immediate user edits and Save & test click while storage.sync.get and getAria2Config are still pending.
+  await elements.get('aria2Endpoint').fill('http://127.0.0.1:49999/jsonrpc');
+  await elements.get('aria2Secret').fill('early-fixture-secret');
+  elements.get('batchDownloadMethod').value = 'aria2';
+  await elements.get('batchDownloadMethod').fire('change');
+  await elements.get('aria2TestBtn').fire('click');
+
+  resolveMethodSync({ batchDownloadMethod: 'browser' });
+  resolveConfig({ success: true, endpoint: 'http://127.0.0.1:6800/jsonrpc', hasSecret: false });
+  await bindPromise;
+
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].endpoint, 'http://127.0.0.1:49999/jsonrpc');
+  assert.equal(requests[0].secret, 'early-fixture-secret');
+  assert.equal(elements.get('aria2Endpoint').value, 'http://127.0.0.1:49999/jsonrpc');
+  assert.equal(elements.get('batchDownloadMethod').value, 'aria2');
+  assert.equal(elements.get('aria2Secret').value, mask);
+  assert.match(elements.get('aria2Status').textContent, /Connected to aria2 1\.37\.0/);
+});

@@ -15,13 +15,28 @@ export async function bindAria2Controls(getLanguage: () => SupportedLanguage): P
     const button = document.getElementById('aria2TestBtn') as HTMLButtonElement | null;
     const status = document.getElementById('aria2Status');
     if (!method || !endpoint || !secret || !clearSecret || !button || !status) return;
-    const report = (en: string, zh: string) => { status.textContent = getLanguage() === 'zh' ? zh : en; };
+    const report = (en: string, zh: string, markTouched = true) => {
+        if (markTouched) statusTouched = true;
+        status.textContent = getLanguage() === 'zh' ? zh : en;
+    };
     let masked = false;
     let revision = 0;
+    let methodDirty = false;
+    let endpointDirty = false;
+    let secretResolved = false;
+    let statusTouched = false;
     const showSavedSecret = (hasSecret: boolean) => {
         masked = hasSecret;
+        secretResolved = true;
         secret.value = hasSecret ? '••••••••' : '';
     };
+    const updateZip = () => {
+        const zip = document.getElementById('downloadAsZip') as HTMLInputElement | null;
+        if (zip) zip.disabled = method.value === 'aria2';
+        updateAria2ModeLabels(getLanguage());
+    };
+
+    // Bind interactive listeners before awaiting IPC/storage so immediate user actions are never dropped or overwritten.
     secret.addEventListener('focus', () => { if (masked) secret.select(); });
     secret.addEventListener('beforeinput', () => {
         // A saved marker is never editable credential text, even if the caret was moved.
@@ -29,28 +44,20 @@ export async function bindAria2Controls(getLanguage: () => SupportedLanguage): P
     });
     secret.addEventListener('input', () => { masked = false; revision++; });
     clearSecret.addEventListener('change', () => { revision++; });
-    const updateZip = () => {
-        const zip = document.getElementById('downloadAsZip') as HTMLInputElement | null;
-        if (zip) zip.disabled = method.value === 'aria2';
-        updateAria2ModeLabels(getLanguage());
-    };
-    const settings = await chrome.storage.sync.get({ batchDownloadMethod: 'browser' });
-    method.value = normalizeBatchDownloadMethod(settings.batchDownloadMethod);
-    updateZip();
+    endpoint.addEventListener('input', () => { endpointDirty = true; });
+    endpoint.addEventListener('change', () => { endpointDirty = true; });
     method.addEventListener('change', () => {
+        methodDirty = true;
         updateZip();
         void chrome.storage.sync.set({ batchDownloadMethod: normalizeBatchDownloadMethod(method.value) });
     });
-    const config = await chrome.runtime.sendMessage({ action: 'getAria2Config' });
-    endpoint.value = config?.endpoint ?? DEFAULT_ARIA2_ENDPOINT;
-    if (!config?.success) report('Could not load RPC settings. Try again.', '读取 RPC 设置失败，请重试。');
-    else {
-        showSavedSecret(config.hasSecret === true);
-        if (config.hasSecret) report('Secret saved on this device. Masked value keeps it.', '密钥已保存在本机；掩码表示已保存。');
-    }
-    document.getElementById('aria2MotrixBtn')?.addEventListener('click', () => { endpoint.value = MOTRIX_ARIA2_ENDPOINT; });
+    document.getElementById('aria2MotrixBtn')?.addEventListener('click', () => {
+        endpoint.value = MOTRIX_ARIA2_ENDPOINT;
+        endpointDirty = true;
+    });
     button.addEventListener('click', async () => {
         button.disabled = true;
+        endpointDirty = true;
         try {
             const url = normalizeAria2Endpoint(endpoint.value);
             const submittedRevision = revision;
@@ -80,4 +87,38 @@ export async function bindAria2Controls(getLanguage: () => SupportedLanguage): P
             button.disabled = false;
         }
     });
+    updateZip();
+
+    const loadMethodPromise = Promise.resolve(chrome.storage.sync.get({ batchDownloadMethod: 'browser' }))
+        .then((settings) => {
+            if (!methodDirty) {
+                method.value = normalizeBatchDownloadMethod(settings.batchDownloadMethod);
+            }
+            updateZip();
+        })
+        .catch(() => {});
+
+    const loadConfigPromise = Promise.resolve(chrome.runtime.sendMessage({ action: 'getAria2Config' }))
+        .then((config) => {
+            if (!endpointDirty) {
+                endpoint.value = config?.endpoint ?? DEFAULT_ARIA2_ENDPOINT;
+            }
+            if (!config?.success) {
+                if (!statusTouched) {
+                    report('Could not load RPC settings. Try again.', '读取 RPC 设置失败，请重试。', false);
+                }
+            } else if (revision === 0 && !secretResolved) {
+                showSavedSecret(config.hasSecret === true);
+                if (config.hasSecret && !statusTouched) {
+                    report('Secret saved on this device. Masked value keeps it.', '密钥已保存在本机；掩码表示已保存。', false);
+                }
+            }
+        })
+        .catch(() => {
+            if (!statusTouched) {
+                report('Could not load RPC settings. Try again.', '读取 RPC 设置失败，请重试。', false);
+            }
+        });
+
+    await Promise.all([loadMethodPromise, loadConfigPromise]);
 }
