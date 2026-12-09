@@ -36,6 +36,7 @@ export function runCoordinatorZipWindow(context: {
         buildIndexedFilename: host.buildIndexedFilename,
         extractFilenameFromUrl: host.extractFilenameFromUrl,
         formatLocalTimestamp: host.formatLocalTimestamp,
-        rememberRequestedFilename: host.rememberRequestedFilename
+        rememberRequestedFilename: host.rememberRequestedFilename,
+        discardRequestedFilename: host.discardRequestedFilename
     }, runtime, images, settings, { sequenceOffset });
 }

@@ -22,16 +22,17 @@
 ## 目录地图
 
 - `src/background.ts`：浏览器事件与消息入口。
-- `src/background/batch-coordinator.ts`：后台批量任务生命周期、取消、下载结算和自动批次 cursor 推进。
-- `src/background/batch-download.ts` / `batch-zip-adapter.ts`：图片抓取、ZIP 输出执行适配与浏览器补救下载。
+- `src/background/batch-coordinator.ts` / `batch-window-lifecycle.ts`：后台批量任务生命周期、窗口提交恢复、取消、下载结算与自动批次 cursor 推进。
+- `src/background/batch-download.ts` / `batch-zip-adapter.ts` / `blob-runner.ts`：图片抓取、并发 ZIP 打包流与浏览器补救下载。
 - `src/background/aria2-client.ts` / `aria2-config.ts` / `aria2-batch-window.ts`：本机 RPC、可信设置入口、逐张交接与持久化窗口状态。
 - `src/background/aria2-secret-store.ts`：扩展自身 IndexedDB 中的长期密钥保存、旧会话迁移与清除。
 - `src/shared/aria2-controls.ts`：弹窗和侧边栏共用的 aria2 设置与连接测试。
-- `src/content.ts`：页面图片扫描、选择覆盖层和内容脚本消息入口。
-- `src/content/auto-batch-session.ts`：自动滚动、批次窗口发送、暂停/恢复握手。
+- `src/content.ts`：页面图片扫描协调、选择覆盖层和内容脚本消息入口。
+- `src/content/auto-batch-session.ts` / `auto-scroller.ts` / `pin-metadata.ts`：自动批量窗口、非重叠自动滚动控制与画板/图片元信息提取。
 - `src/content/session-store.ts`：页面图片记录、选中状态和自动批次压缩。
 - `src/shared/batch-task.ts`：批量任务共享类型。
 - `src/shared/download-batching.ts`：自动批次数量、窗口切片与规范化。
+- `src/shared/download-actions-core.ts` / `extension-panel-core.ts` / `extension-panel-base.css`：弹窗与侧边栏共用的设置同步、进度渲染、多语言与基础样式。
 - `src/popup.ts` / `src/sidebar.ts`：弹窗和侧边栏控制界面。
 - `src/popup/download-actions.ts` / `src/sidebar/download-actions.ts`：下载、自动滚动和自动批次 UI 动作。
 - `scripts/tests/`：Node 契约测试和行为测试。

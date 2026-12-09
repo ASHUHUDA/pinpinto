@@ -261,3 +261,27 @@ test('externally cancelled runner is released before its cancellation reaches th
   assert.deepEqual(await context.blobHost.listActiveJobs(), []);
   assert.equal(await context.blobHost.getStatus('job-cancelled:zip:0:1'), null);
 });
+
+test('waitForBlobResult deduplicates unchanged progress polls during slow fetches', async () => {
+  globalThis.chrome = { downloads: { async download() { return 99; } } };
+  let releaseFetch;
+  const fetchGate = new Promise((resolve) => { releaseFetch = resolve; });
+  const context = await createContext({
+    async fetchImpl() {
+      await fetchGate;
+      return response([1, 2, 3]);
+    },
+    async fallbackImpl() { throw new Error('fallback must not run'); }
+  });
+  const { runBatchDownload } = await loadTsModule('src/background/batch-download.ts');
+
+  const run = runBatchDownload(context, createJob('job-dedup'), [
+    { id: 'a', url: 'https://example.com/a.jpg' }
+  ], { highQuality: true });
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  releaseFetch();
+  await run;
+
+  const pollingTicks = context.progress.filter((item) => item.details === '已处理 0/1 张图片。');
+  assert.equal(pollingTicks.length, 1);
+});

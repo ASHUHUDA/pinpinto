@@ -159,7 +159,11 @@ export class IndividualDownloadQueue {
             }
         }
 
-        const pending = this.currentQueue(jobId).filter((entry) => entry.state === 'pending' && hasDownloadId(entry));
+        const pending = this.currentQueue(jobId).filter(
+            (entry): entry is IndividualDownloadEntry & { downloadId: number } => (
+                entry.state === 'pending' && hasDownloadId(entry)
+            )
+        );
         for (const entry of pending) {
             try {
                 const items = await this.searchDownload(entry.downloadId);
@@ -199,21 +203,21 @@ export class IndividualDownloadQueue {
 
             this.settledDownloadIds.add(downloadId);
             const nextState = state === 'complete' ? 'complete' : 'failed';
-            let updatedEntry: IndividualDownloadEntry | null = null;
+            const updated: { entry: IndividualDownloadEntry | null } = { entry: null };
             await this.dependencies.mutateSnapshot(snapshot.jobId, (current) => {
                 if (!current.activeWindow) return {};
                 const queue = current.activeWindow.individualQueue.map((candidate) => {
                     if (candidate.downloadId !== downloadId || candidate.state !== 'pending') return candidate;
-                    updatedEntry = {
+                    updated.entry = {
                         ...candidate,
                         state: nextState,
                         error: nextState === 'failed' ? error || terminalError(state) : undefined
                     };
-                    return updatedEntry;
+                    return updated.entry;
                 });
                 return queuePatch(current, queue);
             });
-            return updatedEntry ? { jobId: snapshot.jobId, entry: updatedEntry, state, error } : null;
+            return updated.entry ? { jobId: snapshot.jobId, entry: updated.entry, state, error } : null;
         });
         if (!settled) return;
 
@@ -395,23 +399,24 @@ export class IndividualDownloadQueue {
 
     private async handlePreparationFailure(failure: PreparationFailure): Promise<void> {
         const jobId = failure.jobId;
-        let failedEntry: IndividualDownloadEntry | null = null;
+        const failed: { entry: IndividualDownloadEntry | null } = { entry: null };
         await this.enqueue(async () => {
             await this.dependencies.mutateSnapshot(jobId, (current) => {
                 if (!current.activeWindow) return {};
                 const queue = current.activeWindow.individualQueue.map((entry) => {
                     if (entry.sequence !== failure.entry.sequence || isTerminalEntry(entry)) return entry;
-                    failedEntry = {
+                    failed.entry = {
                         ...entry,
                         state: this.cancelledJobs.has(jobId) ? 'cancelled' : 'failed',
                         downloadId: failure.downloadId ?? entry.downloadId,
                         error: this.cancelledJobs.has(jobId) ? undefined : failure.error
                     };
-                    return failedEntry;
+                    return failed.entry;
                 });
                 return queuePatch(current, queue);
             });
         });
+        const failedEntry = failed.entry;
         if (!failedEntry) return;
         if (hasDownloadId(failedEntry)) {
             this.settledDownloadIds.add(failedEntry.downloadId);

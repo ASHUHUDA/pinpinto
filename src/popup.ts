@@ -10,7 +10,19 @@ import {
 import { normalizeAutoBatchLimit, normalizeAutoBatchTotalBatches } from './shared/download-batching';
 import { BatchTaskClient } from './shared/batch-task-client';
 import { bindAria2Controls, updateAria2ModeLabels } from './shared/aria2-controls';
-import { isTerminalBatchPhase, type BatchTaskSnapshot } from './shared/batch-task';
+import { type BatchTaskSnapshot } from './shared/batch-task';
+import {
+    SIDEBAR_TARGET_TAB_KEY,
+    applyBatchTaskSnapshotToPanel,
+    applyStaticTranslations,
+    bindButtonPressFeedback,
+    bindNumericAutoBatchInput,
+    ensureContentScriptInjected,
+    setVersionBadge,
+    syncAutoBatchLimitInput,
+    syncAutoBatchTotalBatchesInput,
+    updateStatsDisplayElements
+} from './shared/extension-panel-core';
 import {
     cancelDownload as cancelPopupDownload,
     clearAllImagesOnPage,
@@ -36,10 +48,7 @@ type PopupSettings = {
     singleImageDownloadMethod: SingleImageDownloadMethod;
     autoBatchLimit: number;
     autoBatchTotalBatches: number;
-    theme: string;
 };
-
-const SIDEBAR_TARGET_TAB_KEY = 'pinVaultSidebarTargetTabId';
 
 class PinVaultProPopup {
     selectedImages: Set<string>;
@@ -48,6 +57,7 @@ class PinVaultProPopup {
     autoScrollStatsTimer: number | null;
     statsUpdateTimer: number | null;
     isBatchingNow: boolean;
+    targetTabId: number | null;
     language: SupportedLanguage;
     translations: typeof POPUP_STATUS_TRANSLATIONS;
     staticTranslations: typeof POPUP_STATIC_TRANSLATIONS;
@@ -60,19 +70,20 @@ class PinVaultProPopup {
         this.autoScrollStatsTimer = null;
         this.statsUpdateTimer = null;
         this.isBatchingNow = false;
+        this.targetTabId = null;
         this.language = DEFAULT_LANGUAGE;
         this.translations = POPUP_STATUS_TRANSLATIONS;
         this.staticTranslations = POPUP_STATIC_TRANSLATIONS;
         this.batchTaskClient = new BatchTaskClient((snapshot) => this.applyBatchTaskSnapshot(snapshot));
 
-        this.init();
+        void this.init();
     }
 
     async init() {
         await this.loadSettings();
         this.setupEventListeners();
-        this.setVersionBadge();
-        this.bindButtonPressFeedback();
+        setVersionBadge();
+        bindButtonPressFeedback();
         this.updateLanguage();
         await bindAria2Controls(() => this.language);
         await this.checkPinterestConnection();
@@ -83,8 +94,7 @@ class PinVaultProPopup {
     async loadSettings() {
         const settings = (await chrome.storage.sync.get({
             language: 'en',
-            ...SHARED_DOWNLOAD_SETTINGS_DEFAULTS,
-            theme: 'default'
+            ...SHARED_DOWNLOAD_SETTINGS_DEFAULTS
         })) as PopupSettings;
 
         this.language = normalizeLanguage(settings.language);
@@ -93,20 +103,9 @@ class PinVaultProPopup {
         (document.getElementById('downloadAsZip') as HTMLInputElement).checked = normalizeDownloadAsZip(settings.downloadAsZip);
         (document.getElementById('singleImageDownloadMethod') as HTMLSelectElement).value = normalizeSingleImageDownloadMethod(settings.singleImageDownloadMethod);
 
-        const autoBatchToggle = document.getElementById('autoBatchToggle') as HTMLInputElement | null;
-        if (autoBatchToggle) {
-            autoBatchToggle.checked = settings.autoBatchDownload;
-        }
-        this.syncAutoBatchLimitInput(settings.autoBatchLimit);
-        this.syncAutoBatchTotalBatchesInput(settings.autoBatchTotalBatches);
-
-        this.applyTheme(settings.theme);
-
-        const themeSelector = document.getElementById('themeSelector') as HTMLSelectElement | null;
-        if (themeSelector) {
-            themeSelector.value = settings.theme;
-        }
-
+        this.setAutoBatchUi(settings.autoBatchDownload);
+        syncAutoBatchLimitInput(settings.autoBatchLimit);
+        syncAutoBatchTotalBatchesInput(settings.autoBatchTotalBatches);
         this.setAutoScrollUi(settings.autoScroll);
     }
 
@@ -121,7 +120,7 @@ class PinVaultProPopup {
         });
 
         document.getElementById('languageToggleBtn')?.addEventListener('click', () => {
-            this.toggleLanguage();
+            void this.toggleLanguage();
         });
 
         document.getElementById('githubMenuBtn')?.addEventListener('click', () => {
@@ -131,62 +130,38 @@ class PinVaultProPopup {
         bindSettingsMenuDismiss(() => this.closeSettingsMenu());
 
         document.getElementById('autoScrollToggle')?.addEventListener('change', (e) => {
-            this.toggleAutoScroll((e.target as HTMLInputElement).checked);
+            void this.toggleAutoScroll((e.target as HTMLInputElement).checked);
         });
 
         document.getElementById('autoBatchToggle')?.addEventListener('change', (e) => {
             void this.toggleAutoBatchDownload((e.target as HTMLInputElement).checked);
         });
-        document.getElementById('autoBatchLimit')?.addEventListener('change', (e) => {
-            this.saveAutoBatchLimit((e.target as HTMLInputElement).value);
-        });
-        document.getElementById('autoBatchLimit')?.addEventListener('input', (e) => {
-            const input = e.target as HTMLInputElement;
-            input.value = input.value.replace(/\D/g, '').slice(0, 4);
-        });
-        document.getElementById('autoBatchTotalBatches')?.addEventListener('change', (e) => {
-            this.saveAutoBatchTotalBatches((e.target as HTMLInputElement).value);
-        });
-        document.getElementById('autoBatchTotalBatches')?.addEventListener('input', (e) => {
-            const input = e.target as HTMLInputElement;
-            input.value = input.value.replace(/\D/g, '').slice(0, 4);
-        });
+        bindNumericAutoBatchInput('autoBatchLimit', (value) => this.saveAutoBatchLimit(value));
+        bindNumericAutoBatchInput('autoBatchTotalBatches', (value) => this.saveAutoBatchTotalBatches(value));
 
         document.getElementById('stopScrollBtn')?.addEventListener('click', () => this.stopAutoScroll());
-
         document.getElementById('downloadBtn')?.addEventListener('click', () => this.startDownload());
         document.getElementById('cancelDownloadBtn')?.addEventListener('click', () => this.cancelDownload());
 
-        const themeSelector = document.getElementById('themeSelector');
-        if (themeSelector) {
-            themeSelector.addEventListener('change', (e) => this.changeTheme((e.target as HTMLSelectElement).value));
-        }
-
         document.getElementById('highQuality')?.addEventListener('change', (e) => {
-            this.saveSetting('highQuality', (e.target as HTMLInputElement).checked);
+            void this.saveSetting('highQuality', (e.target as HTMLInputElement).checked);
         });
         document.getElementById('downloadAsZip')?.addEventListener('change', (e) => {
-            this.saveSetting('downloadAsZip', (e.target as HTMLInputElement).checked);
+            void this.saveSetting('downloadAsZip', (e.target as HTMLInputElement).checked);
         });
         document.getElementById('singleImageDownloadMethod')?.addEventListener('change', (e) => {
-            this.saveSetting('singleImageDownloadMethod', normalizeSingleImageDownloadMethod((e.target as HTMLSelectElement).value));
+            void this.saveSetting('singleImageDownloadMethod', normalizeSingleImageDownloadMethod((e.target as HTMLSelectElement).value));
         });
 
         document.getElementById('openPinterestBtn')?.addEventListener('click', () => this.openPinterest());
     }
 
     updateLanguage() {
-        document.documentElement.lang = this.language === 'zh' ? 'zh-CN' : 'en';
-
-        document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((element) => {
-            const key = element.dataset.i18n;
-            if (!key) return;
-            element.textContent = this.staticTranslations[this.language][key] || key;
-        });
-
+        applyStaticTranslations(this.language, this.staticTranslations);
         updateAria2ModeLabels(this.language);
         const statusText = document.getElementById('statusText');
-        if (statusText && !document.getElementById('connectionStatus')?.classList.contains('connected') && !document.getElementById('connectionStatus')?.classList.contains('not-connected')) {
+        const connectionStatus = document.getElementById('connectionStatus');
+        if (statusText && !connectionStatus?.classList.contains('connected') && !connectionStatus?.classList.contains('not-connected')) {
             statusText.textContent = this.translations[this.language].checkingPinterest;
         }
 
@@ -212,26 +187,6 @@ class PinVaultProPopup {
         this.closeSettingsMenu();
     }
 
-    bindButtonPressFeedback() {
-        document.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
-            button.addEventListener('keydown', (event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                    button.classList.add('is-pressing');
-                }
-            });
-
-            button.addEventListener('keyup', (event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                    button.classList.remove('is-pressing');
-                }
-            });
-
-            button.addEventListener('blur', () => {
-                button.classList.remove('is-pressing');
-            });
-        });
-    }
-
     setupPeriodicUpdates() {
         if (this.statsUpdateTimer) {
             clearInterval(this.statsUpdateTimer);
@@ -242,7 +197,7 @@ class PinVaultProPopup {
             if (tab?.url && this.isPinterestUrl(tab.url)) {
                 await this.updateImageCounts();
             }
-        }, 2000);
+        }, 4000);
     }
 
     async getActiveTab() {
@@ -253,6 +208,7 @@ class PinVaultProPopup {
     async getActivePinterestTab() {
         const activeTab = await this.getActiveTab();
         if (activeTab?.id && activeTab.url && this.isPinterestUrl(activeTab.url)) {
+            this.targetTabId = activeTab.id;
             return activeTab;
         }
 
@@ -261,6 +217,7 @@ class PinVaultProPopup {
             try {
                 const storedTab = await chrome.tabs.get(storedTabId);
                 if (storedTab?.id && storedTab.url && this.isPinterestUrl(storedTab.url)) {
+                    this.targetTabId = storedTab.id;
                     return storedTab;
                 }
             } catch {
@@ -270,11 +227,12 @@ class PinVaultProPopup {
 
         const pinterestTabs = await chrome.tabs.query({
             currentWindow: true,
-            url: PINTEREST_MATCH_PATTERNS
+            url: [...PINTEREST_MATCH_PATTERNS]
         });
 
         const matchedTab = pinterestTabs.find((tab) => tab.id && tab.url && this.isPinterestUrl(tab.url));
         if (matchedTab?.id) {
+            this.targetTabId = matchedTab.id;
             await this.rememberSidebarTargetTab(matchedTab.id);
             return matchedTab;
         }
@@ -284,6 +242,7 @@ class PinVaultProPopup {
 
     async rememberSidebarTargetTab(tabId: number | null) {
         if (typeof tabId === 'number') {
+            this.targetTabId = tabId;
             await chrome.storage.local.set({ [SIDEBAR_TARGET_TAB_KEY]: tabId });
         }
     }
@@ -314,58 +273,16 @@ class PinVaultProPopup {
     }
 
     async ensureContentScriptInjected(tabId: number) {
-        try {
-            const response = await chrome.tabs.sendMessage(tabId, { action: 'ping' });
-            if (response?.status === 'ready') {
-                return true;
-            }
-        } catch {
-            // ignore and continue injecting
-        }
-
-        try {
-            const contentScriptFile = this.getPrimaryContentScriptFile();
-            if (!contentScriptFile) {
-                console.error('Content script path not found in manifest.');
-                return false;
-            }
-
-            await chrome.scripting.executeScript({
-                target: { tabId },
-                files: [contentScriptFile]
-            });
-            await new Promise((resolve) => setTimeout(resolve, 500));
-            return true;
-        } catch (error) {
-            console.error('Error injecting content script:', error);
-            return false;
-        }
-    }
-
-    getPrimaryContentScriptFile() {
-        const contentScripts = chrome.runtime.getManifest().content_scripts;
-        const firstEntry = contentScripts && contentScripts[0];
-        const firstScript = firstEntry?.js?.[0];
-        return typeof firstScript === 'string' && firstScript.length > 0 ? firstScript : null;
+        return ensureContentScriptInjected(tabId);
     }
 
     async clearAllImagesOnPage(tabId: number) { return clearAllImagesOnPage(this, tabId); }
-
     async updateImageCounts() { return updatePopupImageCounts(this); }
     async fallbackUpdateStats(tabId: number) { return fallbackPopupUpdateStats(this, tabId); }
 
     updateStatsDisplay(total: number, selected: number) {
         this.totalImages = total;
-
-        const totalImagesEl = document.getElementById('totalImages');
-        const selectedCountEl = document.getElementById('selectedCount');
-        const downloadCountEl = document.getElementById('downloadCount');
-        const downloadBtn = document.getElementById('downloadBtn') as HTMLButtonElement | null;
-
-        if (totalImagesEl) totalImagesEl.textContent = String(total);
-        if (selectedCountEl) selectedCountEl.textContent = String(selected);
-        if (downloadCountEl) downloadCountEl.textContent = `(${selected})`;
-        if (downloadBtn) downloadBtn.disabled = selected === 0;
+        updateStatsDisplayElements(total, selected);
     }
 
     async selectAllImages() { return selectAllPopupImages(this); }
@@ -374,20 +291,14 @@ class PinVaultProPopup {
     async toggleAutoBatchDownload(enabled: boolean) { return togglePopupAutoBatchDownload(this, enabled); }
 
     stopAutoScroll() {
-        this.toggleAutoScroll(false);
+        void this.toggleAutoScroll(false);
     }
 
     setAutoScrollUi(enabled: boolean) {
         const stopBtn = document.getElementById('stopScrollBtn') as HTMLButtonElement | null;
         const toggle = document.getElementById('autoScrollToggle') as HTMLInputElement | null;
-
-        if (stopBtn) {
-            stopBtn.disabled = !enabled;
-        }
-
-        if (toggle) {
-            toggle.checked = enabled;
-        }
+        if (stopBtn) stopBtn.disabled = !enabled;
+        if (toggle) toggle.checked = enabled;
     }
 
     setAutoBatchUi(enabled: boolean) {
@@ -395,33 +306,15 @@ class PinVaultProPopup {
         if (toggle) toggle.checked = enabled;
     }
 
-    setVersionBadge() {
-        const version = chrome.runtime.getManifest().version;
-        document.querySelectorAll<HTMLElement>('.badge-version').forEach((badge) => {
-            badge.textContent = `v${version}`;
-        });
-    }
-
-    syncAutoBatchLimitInput(value: unknown) {
-        const input = document.getElementById('autoBatchLimit') as HTMLInputElement | null;
-        if (input) input.value = String(normalizeAutoBatchLimit(value));
-    }
-
-    syncAutoBatchTotalBatchesInput(value: unknown) {
-        const input = document.getElementById('autoBatchTotalBatches') as HTMLInputElement | null;
-        const totalBatches = normalizeAutoBatchTotalBatches(value);
-        if (input) input.value = totalBatches > 0 ? String(totalBatches) : '';
-    }
-
     async saveAutoBatchLimit(value: unknown) {
         const limit = normalizeAutoBatchLimit(value);
-        this.syncAutoBatchLimitInput(limit);
+        syncAutoBatchLimitInput(limit);
         await this.saveSetting('autoBatchLimit', limit);
     }
 
     async saveAutoBatchTotalBatches(value: unknown) {
         const totalBatches = normalizeAutoBatchTotalBatches(value);
-        this.syncAutoBatchTotalBatchesInput(totalBatches);
+        syncAutoBatchTotalBatchesInput(totalBatches);
         await this.saveSetting('autoBatchTotalBatches', totalBatches);
     }
 
@@ -436,99 +329,32 @@ class PinVaultProPopup {
     async getSettings() { return getPopupSettings(); }
 
     applyBatchTaskSnapshot(snapshot: BatchTaskSnapshot) {
-        const terminal = isTerminalBatchPhase(snapshot.phase);
-        const stopping = snapshot.mode === 'auto' && snapshot.autoStopRequested === true;
-        const details = stopping && !terminal
-            ? this.staticTranslations[this.language]['state.autoStopPending']
-            : snapshot.details;
-        this.showProgress();
-        this.updateProgress(snapshot.progress, details);
-        this.isBatchingNow = !terminal;
-        if (stopping && !terminal) {
-            this.isAutoScrolling = snapshot.continueAutoScrollAfterStop;
-            this.setAutoScrollUi(snapshot.continueAutoScrollAfterStop);
-            this.setAutoBatchUi(false);
-        }
-        if (terminal) {
-            const continueAutoScroll = snapshot.phase === 'completed'
-                && stopping
-                && snapshot.continueAutoScrollAfterStop;
-            this.isAutoScrolling = continueAutoScroll;
-            this.setAutoScrollUi(continueAutoScroll);
-            this.setAutoBatchUi(false);
-            void this.saveSetting('autoScroll', continueAutoScroll);
-            void this.saveSetting('autoBatchDownload', false);
-            void this.updateImageCounts();
-        }
-    }
-
-    async changeTheme(theme: string) {
-        this.applyTheme(theme);
-        await this.saveSetting('theme', theme);
-    }
-
-    applyTheme(theme: string) {
-        document.body.className = '';
-        document.body.classList.add(`theme-${theme}`);
-
-        const themeColors: Record<string, Record<string, string>> = {
-            default: {
-                '--primary-color': '#e60023',
-                '--secondary-color': '#767676',
-                '--background-color': '#ffffff',
-                '--text-color': '#333333',
-                '--border-color': '#e0e0e0',
-                '--accent-color': '#f5f5f5'
+        applyBatchTaskSnapshotToPanel(snapshot, {
+            stopPendingText: this.staticTranslations[this.language]['state.autoStopPending'],
+            showProgress: () => this.showProgress(),
+            updateProgress: (progress, details) => this.updateProgress(progress, details),
+            setBatching: (active) => { this.isBatchingNow = active; },
+            setAutoScrollState: (enabled) => {
+                this.isAutoScrolling = enabled;
+                this.setAutoScrollUi(enabled);
             },
-            dark: {
-                '--primary-color': '#ff4458',
-                '--secondary-color': '#999999',
-                '--background-color': '#1a1a1a',
-                '--text-color': '#ffffff',
-                '--border-color': '#333333',
-                '--accent-color': '#2a2a2a'
-            },
-            light: {
-                '--primary-color': '#d4006f',
-                '--secondary-color': '#888888',
-                '--background-color': '#fafafa',
-                '--text-color': '#222222',
-                '--border-color': '#e8e8e8',
-                '--accent-color': '#f0f0f0'
-            },
-            purple: {
-                '--primary-color': '#8e44ad',
-                '--secondary-color': '#9b59b6',
-                '--background-color': '#f8f5ff',
-                '--text-color': '#2c3e50',
-                '--border-color': '#d7bde2',
-                '--accent-color': '#ebdef0'
-            },
-            rainbow: {
-                '--primary-color': 'linear-gradient(45deg, #ff6b6b, #4ecdc4, #45b7d1, #96ceb4, #ffeaa7, #fd79a8)',
-                '--secondary-color': '#666666',
-                '--background-color': '#fff5f5',
-                '--text-color': '#2d3436',
-                '--border-color': '#fab1a0',
-                '--accent-color': '#ffeaa7'
-            },
-            ocean: {
-                '--primary-color': '#0984e3',
-                '--secondary-color': '#74b9ff',
-                '--background-color': '#f1f9ff',
-                '--text-color': '#2d3436',
-                '--border-color': '#a8dadc',
-                '--accent-color': '#e3f2fd'
-            }
-        };
-
-        const colors = themeColors[theme] || themeColors.default;
-        Object.entries(colors).forEach(([property, value]) => {
-            document.documentElement.style.setProperty(property, value);
+            setAutoBatchUi: (enabled) => this.setAutoBatchUi(enabled),
+            saveSetting: (key, value) => this.saveSetting(key, value),
+            refreshStats: () => this.updateImageCounts()
         });
     }
 
-    async saveSetting(key: string, value: any) {
+    handlePageStatsMessage(message: { action?: string; total?: number; selectedCount?: number }, sender: chrome.runtime.MessageSender) {
+        if (message?.action !== 'pageStatsChanged' || typeof message.total !== 'number' || typeof message.selectedCount !== 'number') {
+            return;
+        }
+        if (this.targetTabId !== null && sender.tab?.id !== undefined && sender.tab.id !== this.targetTabId) {
+            return;
+        }
+        this.updateStatsDisplay(message.total, message.selectedCount);
+    }
+
+    async saveSetting(key: string, value: unknown) {
         await chrome.storage.sync.set({ [key]: value });
     }
 
@@ -570,14 +396,6 @@ class PinVaultProPopup {
             }
             alert(this.getSidePanelUnavailableMessage());
         }
-    }
-
-    openHelp() {
-        chrome.tabs.create({ url: 'https://github.com/ASHUHUDA/pinpinto#readme' });
-    }
-
-    openFeedback() {
-        chrome.tabs.create({ url: 'https://github.com/ASHUHUDA/pinpinto/issues/new' });
     }
 
     openGithub() {
@@ -628,7 +446,8 @@ document.addEventListener('DOMContentLoaded', () => {
     popupInstance = new PinVaultProPopup();
 });
 
-chrome.runtime.onMessage.addListener((message) => {
+chrome.runtime.onMessage.addListener((message, sender) => {
     if (!popupInstance) return;
     popupInstance.batchTaskClient.acceptMessage(message);
+    popupInstance.handlePageStatsMessage(message, sender);
 });

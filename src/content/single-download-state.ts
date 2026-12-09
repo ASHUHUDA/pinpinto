@@ -1,3 +1,5 @@
+import { CONTENT_TRANSLATIONS, type SupportedLanguage } from '../shared/ui-translations';
+
 export type SingleDownloadPhase = 'idle' | 'pending' | 'submitted' | 'uncertain' | 'complete' | 'retry';
 
 export type SingleDownloadState = {
@@ -91,6 +93,13 @@ export function settleSingleDownload(
 
 export class SingleDownloadController {
     private readonly entries = new Map<string, SingleDownloadEntry>();
+    private language: SupportedLanguage = 'en';
+
+    setLanguage(language: SupportedLanguage): void {
+        if (this.language === language) return;
+        this.language = language;
+        this.entries.forEach(({ button, state }) => this.render(button, state));
+    }
 
     register(imageId: string, button: HTMLButtonElement): void {
         const existing = this.entries.get(imageId);
@@ -156,32 +165,36 @@ export class SingleDownloadController {
     }
 
     private render(button: HTMLButtonElement, state: SingleDownloadState): void {
+        const copy = CONTENT_TRANSLATIONS[this.language];
         const label = button.querySelector('.pinvault-single-download-btn-label');
         button.classList.toggle('success', state.phase === 'complete');
         button.classList.toggle('error', state.phase === 'retry');
+        button.classList.toggle('uncertain', state.phase === 'uncertain');
         button.disabled = state.disabled;
 
         const text = state.phase === 'pending'
-            ? 'Downloading...'
+            ? copy.downloading
             : state.phase === 'retry'
-                ? 'Retry'
+                ? copy.retry
                 : state.phase === 'uncertain'
-                    ? 'Submission uncertain — check downloader'
+                    ? copy.uncertain
                 : state.phase === 'submitted'
-                    ? 'Sent to external downloader'
+                    ? copy.sentExternal
                 : state.phase === 'complete'
                     ? '✅'
-                    : 'Download';
+                    : copy.download;
         if (label instanceof HTMLElement) label.textContent = text;
         const icon = button.querySelector('svg');
         if (icon) icon.style.display = state.phase === 'complete' ? 'none' : '';
 
         const detail = state.error ? `: ${state.error}` : '';
         button.title = state.phase === 'uncertain' ? `${text}${detail}` : state.phase === 'retry'
-            ? `Download failed${detail}`
+            ? `${copy.failedPrefix}${detail}`
             : state.phase === 'complete'
-                ? 'Download complete — click to download again'
-                : text;
+                ? copy.completeTitle
+                : state.phase === 'idle'
+                    ? copy.downloadTitle
+                    : text;
         button.setAttribute('aria-label', button.title);
     }
 }

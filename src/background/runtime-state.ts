@@ -51,7 +51,7 @@ export class BackgroundRuntimeState {
         await this.persist();
     }
 
-    async takeRequestedFilename(url: string): Promise<string | undefined> {
+    async takeRequestedFilename(url: string, allowFifoFallback = true): Promise<string | undefined> {
         await this.ready;
         const direct = this.requestedFilenames.get(url);
         if (direct !== undefined) {
@@ -60,11 +60,18 @@ export class BackgroundRuntimeState {
             return direct;
         }
 
+        if (!allowFifoFallback) return undefined;
         const first = this.requestedFilenames.entries().next().value as [string, string] | undefined;
         if (!first) return undefined;
         this.requestedFilenames.delete(first[0]);
         await this.persist();
         return first[1];
+    }
+
+    async discardRequestedFilename(url: string): Promise<void> {
+        await this.ready;
+        if (!url || !this.requestedFilenames.delete(url)) return;
+        await this.persist();
     }
 
     private async restore(): Promise<void> {

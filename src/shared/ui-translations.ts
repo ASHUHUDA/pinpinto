@@ -202,3 +202,44 @@ export const SIDEBAR_STATIC_TRANSLATIONS: Record<SupportedLanguage, Record<strin
 export function normalizeLanguage(value: unknown): SupportedLanguage {
     return value === 'zh' ? 'zh' : 'en';
 }
+
+export const CONTENT_TRANSLATIONS: Record<SupportedLanguage, {
+    selectImage: string;
+    download: string;
+    downloadTitle: string;
+    downloading: string;
+    retry: string;
+    sentExternal: string;
+    uncertain: string;
+    completeTitle: string;
+    failedPrefix: string;
+    scrollRunning: string;
+    aria2LostReply: string;
+}> = {
+    en: {
+        selectImage: 'Select image',
+        download: 'Download',
+        downloadTitle: 'Download this image',
+        downloading: 'Downloading...',
+        retry: 'Retry',
+        sentExternal: 'Sent to external downloader',
+        uncertain: 'Submission uncertain — check downloader',
+        completeTitle: 'Download complete — click to download again',
+        failedPrefix: 'Download failed',
+        scrollRunning: 'Auto scroll running...',
+        aria2LostReply: 'Background response lost. Check the downloader queue before retrying.'
+    },
+    zh: {
+        selectImage: '选择图片',
+        download: '下载',
+        downloadTitle: '下载这张图片',
+        downloading: '下载中...',
+        retry: '重试',
+        sentExternal: '已交接外部下载器',
+        uncertain: '提交状态不明 — 请核查下载器',
+        completeTitle: '下载完成 — 点击可重新下载',
+        failedPrefix: '下载失败',
+        scrollRunning: '自动滚动中…',
+        aria2LostReply: '后台连接丢失，请在下载器队列核查后再试。'
+    }
+};

@@ -31,7 +31,17 @@ export function createBatchIndividualDownloadQueue(options: BatchIndividualQueue
         formatLocalTimestamp: options.host.formatLocalTimestamp,
         requestDownload: async ({ url, requestedFilename }) => {
             await options.host.rememberRequestedFilename?.(url, requestedFilename);
-            return chrome.downloads.download({ url, filename: requestedFilename, conflictAction: 'uniquify', saveAs: false });
+            try {
+                return await chrome.downloads.download({
+                    url,
+                    filename: requestedFilename,
+                    conflictAction: 'uniquify',
+                    saveAs: false
+                });
+            } catch (error) {
+                await options.host.discardRequestedFilename?.(url).catch(() => {});
+                throw error;
+            }
         },
         cancelDownload: (downloadId) => chrome.downloads.cancel(downloadId),
         searchDownload: (downloadId) => chrome.downloads.search({ id: downloadId }),

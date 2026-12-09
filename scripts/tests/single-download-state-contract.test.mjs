@@ -89,3 +89,67 @@ test('external submission is terminal for the button but never removes the page 
   assert.equal(submitted.removeImageId, null);
   assert.equal(acceptSingleDownload(submitted).accepted, false);
 });
+
+test('SingleDownloadController switches labels cleanly between en and zh and marks uncertain class', async () => {
+  const { SingleDownloadController } = await loadTsModule('src/content/single-download-state.ts');
+  const originalHTMLElement = globalThis.HTMLElement;
+  globalThis.HTMLElement = class {};
+
+  try {
+    class ButtonStub {
+      constructor() {
+        this.classes = new Set();
+        this.attributes = new Map();
+        this.disabled = false;
+        this.title = '';
+        this.label = Object.assign(new globalThis.HTMLElement(), { textContent: '' });
+        this.icon = { style: { display: '' } };
+        this.classList = {
+          toggle: (name, force) => {
+            if (force) this.classes.add(name);
+            else this.classes.delete(name);
+          }
+        };
+      }
+      querySelector(selector) {
+        if (selector === '.pinvault-single-download-btn-label') return this.label;
+        if (selector === 'svg') return this.icon;
+        return null;
+      }
+      setAttribute(name, value) {
+        this.attributes.set(name, value);
+      }
+    }
+
+    const controller = new SingleDownloadController();
+    const button = new ButtonStub();
+    controller.register('img-zh', button);
+    assert.equal(button.label.textContent, 'Download');
+
+    controller.setLanguage('zh');
+    assert.equal(button.label.textContent, '下载');
+    assert.equal(button.title, '下载这张图片');
+
+    controller.setLanguage('en');
+    assert.equal(button.label.textContent, 'Download');
+
+    await controller.start('img-zh', button, async () => ({
+      success: false,
+      state: 'uncertain',
+      error: 'timeout'
+    }));
+    assert.equal(button.classes.has('uncertain'), true);
+    assert.equal(button.disabled, true);
+    assert.equal(button.label.textContent, 'Submission uncertain — check downloader');
+
+    controller.setLanguage('zh');
+    assert.equal(button.label.textContent, '提交状态不明 — 请核查下载器');
+    assert.equal(button.title, '提交状态不明 — 请核查下载器: timeout');
+  } finally {
+    if (originalHTMLElement === undefined) {
+      delete globalThis.HTMLElement;
+    } else {
+      globalThis.HTMLElement = originalHTMLElement;
+    }
+  }
+});

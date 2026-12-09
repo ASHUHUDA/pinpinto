@@ -168,42 +168,68 @@ export class BlobJobRunner implements BlobJobHost {
                 throw new Error('File Blob jobs require exactly one entry.');
             }
 
-            const zippedEntries: BlobJobSuccess[] = [];
-            const failedEntries: BlobJobFailure[] = [];
-            const files: Array<{ filename: string; bytes: ArrayBuffer; contentType: string }> = [];
+            const entries = record.request.entries;
             const concurrency = Math.max(1, Math.floor(record.request.maxConcurrency || 1));
+            const outcomes: Array<
+                | { ok: true; file: { filename: string; bytes: ArrayBuffer; contentType: string }; zipped: BlobJobSuccess }
+                | { ok: false; failed: BlobJobFailure }
+            > = new Array(entries.length);
+            let nextIndex = 0;
 
-            for (let index = 0; index < record.request.entries.length; index += concurrency) {
-                this.throwIfCancelled(record);
-                const chunk = record.request.entries.slice(index, index + concurrency);
-                await Promise.all(chunk.map(async (entry) => {
+            const worker = async () => {
+                while (nextIndex < entries.length) {
+                    this.throwIfCancelled(record);
+                    const currentIndex = nextIndex++;
+                    const entry = entries[currentIndex];
                     try {
                         const fetched = await this.fetchEntry(record, entry);
-                        files.push({
-                            filename: entry.filename,
-                            bytes: fetched.bytes,
-                            contentType: fetched.contentType
-                        });
-                        zippedEntries.push({
-                            imageId: entry.imageId,
-                            sequence: entry.sequence,
-                            sourceUrl: entry.sourceUrl,
-                            filename: entry.filename,
-                            resolvedUrl: fetched.resolvedUrl
-                        });
+                        outcomes[currentIndex] = {
+                            ok: true,
+                            file: {
+                                filename: entry.filename,
+                                bytes: fetched.bytes,
+                                contentType: fetched.contentType
+                            },
+                            zipped: {
+                                imageId: entry.imageId,
+                                sequence: entry.sequence,
+                                sourceUrl: entry.sourceUrl,
+                                filename: entry.filename,
+                                resolvedUrl: fetched.resolvedUrl
+                            }
+                        };
                     } catch (error) {
                         this.throwIfCancelled(record);
-                        failedEntries.push({
-                            imageId: entry.imageId,
-                            sequence: entry.sequence,
-                            sourceUrl: entry.sourceUrl,
-                            filename: entry.filename,
-                            error: errorMessage(error)
-                        });
+                        outcomes[currentIndex] = {
+                            ok: false,
+                            failed: {
+                                imageId: entry.imageId,
+                                sequence: entry.sequence,
+                                sourceUrl: entry.sourceUrl,
+                                filename: entry.filename,
+                                error: errorMessage(error)
+                            }
+                        };
                     } finally {
                         record.status.completedEntries++;
                     }
-                }));
+                }
+            };
+
+            const workerCount = Math.min(concurrency, entries.length);
+            await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+            const zippedEntries: BlobJobSuccess[] = [];
+            const failedEntries: BlobJobFailure[] = [];
+            const files: Array<{ filename: string; bytes: ArrayBuffer; contentType: string }> = [];
+            for (const outcome of outcomes) {
+                if (!outcome) continue;
+                if (outcome.ok) {
+                    files.push(outcome.file);
+                    zippedEntries.push(outcome.zipped);
+                } else if ('failed' in outcome) {
+                    failedEntries.push(outcome.failed);
+                }
             }
 
             this.throwIfCancelled(record);
@@ -288,6 +314,8 @@ export class BlobJobRunner implements BlobJobHost {
     ): Promise<Blob> {
         const zip = this.createZip();
         for (const file of files) zip.file(file.filename, file.bytes);
+        // Drop input buffer references before JSZip builds the output Blob.
+        files.length = 0;
         return zip.generateAsync(
             { type: 'blob', streamFiles: true, compression: 'STORE' },
             ({ percent }) => {

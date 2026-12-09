@@ -43,6 +43,7 @@ type SingleImageDownloadDependencies = {
     download?: (options: chrome.downloads.DownloadOptions) => Promise<number>;
     cancelDownload?: (downloadId: number) => Promise<void>;
     rememberRequestedFilename?: (url: string, requestedFilename: string) => Promise<void>;
+    discardRequestedFilename?: (url: string) => Promise<void>;
     createRequestId?: () => string;
 };
 
@@ -97,12 +98,18 @@ export class SingleImageDownloadService {
         try {
             const requestedFilename = buildRequestedFilename(url, imageData.originalFilename);
             await this.dependencies.rememberRequestedFilename?.(url, requestedFilename);
-            const downloadId = await this.download({
-                url,
-                filename: requestedFilename,
-                conflictAction: 'uniquify',
-                saveAs: false
-            });
+            let downloadId: number;
+            try {
+                downloadId = await this.download({
+                    url,
+                    filename: requestedFilename,
+                    conflictAction: 'uniquify',
+                    saveAs: false
+                });
+            } catch (error) {
+                await this.dependencies.discardRequestedFilename?.(url).catch(() => {});
+                throw error;
+            }
             return { success: true, method: 'external', state: 'submitted', downloadId };
         } catch {
             return rejected('external', 'Not accepted. Switch to Browser');
@@ -156,6 +163,7 @@ export class SingleImageDownloadService {
                     saveAs: false
                 });
             } catch (error) {
+                await this.dependencies.discardRequestedFilename?.(result.objectUrl).catch(() => {});
                 await this.dependencies.blobHost.release(blobLeaseJobId).catch(() => {});
                 return rejected('browser', errorMessage(error));
             }

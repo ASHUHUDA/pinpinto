@@ -1,6 +1,7 @@
 // Background script for PinPinto Extension
 import { PINTEREST_MATCH_PATTERNS, isPinterestUrl as isPinterestPageUrl } from './shared/pinterest';
 import { BatchCoordinator, type TrackedDownloadInfo } from './background/batch-coordinator';
+import type { AutoBatchWindowRequest, DownloadImage, StartBatchRequest } from './background/batch-coordinator-types';
 import { createBlobJobHost } from './background/blob-host';
 import type { BlobJobHost } from './background/blob-runner';
 import { OFFSCREEN_MESSAGE_TARGET } from './background/offscreen-protocol';
@@ -10,7 +11,9 @@ import { BackgroundRuntimeState } from './background/runtime-state';
 import { handleAria2SettingsMessage, isAria2SettingsAction } from './background/aria2-config';
 import {
     SingleImageDownloadService,
-    type SingleImageDownloadResult
+    type SingleImageData,
+    type SingleImageDownloadResult,
+    type SingleImageSettings
 } from './background/single-image-download';
 import {
     getDownloadCandidateUrls as getDownloadCandidateUrlsHelper,
@@ -19,17 +22,23 @@ import {
 } from './background/image-url';
 import {
     buildIndexedFilename as buildIndexedFilenameHelper,
-    buildSingleFilename as buildSingleFilenameHelper,
-    ensureUniqueFilename as ensureUniqueFilenameHelper,
-    extractExtensionFromPath as extractExtensionFromPathHelper,
     extractFilenameFromUrl as extractFilenameFromUrlHelper,
-    formatLocalTimestamp as formatLocalTimestampHelper,
-    resolveImageExtension as resolveImageExtensionHelper
+    formatLocalTimestamp as formatLocalTimestampHelper
 } from './background/filename';
-import {
-    extractDomainFromUrl as extractDomainFromUrlHelper,
-    generateFolderPath as generateFolderPathHelper
-} from './background/folder-path';
+import { normalizeLanguage } from './shared/ui-translations';
+
+type BackgroundRequest = Record<string, unknown> & {
+    action?: unknown;
+    target?: unknown;
+    url?: unknown;
+    urls?: unknown;
+    imageData?: SingleImageData;
+    settings?: SingleImageSettings;
+    images?: DownloadImage[];
+    jobId?: string;
+    continueAutoScroll?: boolean;
+    downloadId?: number;
+};
 
 class PinVaultProBackground {
     // This cache is rebuilt from chrome.storage.session task records during startup.
@@ -74,6 +83,7 @@ class PinVaultProBackground {
             extractFilenameFromUrl: (url) => this.extractFilenameFromUrl(url),
             formatLocalTimestamp: () => this.formatLocalTimestamp(),
             rememberRequestedFilename: (url, filename) => this.rememberRequestedFilename(url, filename),
+            discardRequestedFilename: (url) => this.discardRequestedFilename(url),
             broadcast: (message) => this.sendMessageToAllExtensionPages(message)
         });
         this.singleImageDownloads = new SingleImageDownloadService({
@@ -101,7 +111,8 @@ class PinVaultProBackground {
             removeTrackedDownload: (downloadId) => {
                 this.activeDownloads.delete(downloadId);
             },
-            rememberRequestedFilename: (url, filename) => this.rememberRequestedFilename(url, filename)
+            rememberRequestedFilename: (url, filename) => this.rememberRequestedFilename(url, filename),
+            discardRequestedFilename: (url) => this.discardRequestedFilename(url)
         });
         void this.cleanupOrphanSingleDownloads().catch((error) => {
             console.warn('Failed to reconcile single-image Blob jobs:', error);
@@ -147,19 +158,16 @@ class PinVaultProBackground {
     }
 
     setupEventListeners() {
-        // Extension installed/updated
         chrome.runtime.onInstalled.addListener((details) => {
             this.handleInstallation(details);
         });
 
-        // Message handling
-        chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+        chrome.runtime.onMessage.addListener((request: BackgroundRequest, sender, sendResponse) => {
             if (request?.target === OFFSCREEN_MESSAGE_TARGET) return false;
-            this.handleMessage(request, sender, sendResponse);
-            return true; // Keep channel open for async response
+            void this.handleMessage(request, sender, sendResponse);
+            return true;
         });
 
-        // Tab updates
         chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
             this.handleTabUpdate(tabId, changeInfo, tab);
         });
@@ -170,30 +178,27 @@ class PinVaultProBackground {
     }
 
     setupContextMenu() {
-        // Remove existing context menu items to prevent duplicates
         chrome.contextMenus.removeAll(() => {
             chrome.contextMenus.create({
                 id: 'pinvault-download-image',
                 title: 'Collect with PinPinto',
                 contexts: ['image'],
-                documentUrlPatterns: PINTEREST_MATCH_PATTERNS
-                });
+                documentUrlPatterns: [...PINTEREST_MATCH_PATTERNS]
+            });
         });
 
         chrome.contextMenus.onClicked.addListener((info, tab) => {
-            this.handleContextMenuClick(info, tab);
+            void this.handleContextMenuClick(info, tab);
         });
     }
 
     setupDownloadHandlers() {
-        // Monitor download progress
         chrome.downloads.onChanged.addListener((downloadDelta) => {
             void this.handleDownloadChange(downloadDelta).catch((error) => {
                 console.error('Error handling download change:', error);
             });
         });
 
-        // Handle download completion
         chrome.downloads.onDeterminingFilename.addListener((downloadItem, suggest) => {
             void this.handleDownloadFilename(downloadItem, suggest).catch((error) => {
                 console.error('Error determining download filename:', error);
@@ -205,7 +210,6 @@ class PinVaultProBackground {
     }
 
     setupSidePanel() {
-        // Set up side panel for Pinterest pages
         if (chrome.sidePanel) {
             try {
                 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
@@ -215,9 +219,8 @@ class PinVaultProBackground {
         }
     }
 
-    handleInstallation(details) {
+    handleInstallation(details: chrome.runtime.InstalledDetails) {
         if (details.reason === 'install') {
-            // Set default settings
             chrome.storage.sync.set({
                 language: 'en',
                 filenameFormat: 'title_date',
@@ -230,22 +233,21 @@ class PinVaultProBackground {
                 downloadPath: ''
             });
 
-            console.log('PinPinto - Advanced Pinterest Image Harvester installed successfully!');
+            console.log('PinPinto installed successfully!');
         } else if (details.reason === 'update') {
-            // Handle updates
             this.handleUpdate(details.previousVersion);
         }
     }
 
-    handleUpdate(previousVersion) {
-        // Perform migration tasks if needed
-        console.log(`Updated from version ${previousVersion}`);
-
-        // Log update instead of showing notification
-        console.log('PinPinto - Advanced Pinterest Image Harvester Updated: New professional features and improvements are now available!');
+    handleUpdate(previousVersion?: string) {
+        console.log(`Updated from version ${previousVersion ?? 'unknown'}`);
     }
 
-    async handleMessage(request, sender, sendResponse) {
+    async handleMessage(
+        request: BackgroundRequest,
+        sender: chrome.runtime.MessageSender,
+        sendResponse: (response?: unknown) => void
+    ) {
         try {
             if (typeof __PINPINTO_E2E__ !== 'undefined'
                 && __PINPINTO_E2E__
@@ -281,8 +283,8 @@ class PinVaultProBackground {
 
                 case 'downloadImage': {
                     const result = await this.downloadSingleImage(
-                        request.imageData,
-                        request.settings,
+                        request.imageData ?? {},
+                        request.settings ?? {},
                         sender.tab?.id,
                         request.imageData?.id
                     );
@@ -298,20 +300,20 @@ class PinVaultProBackground {
                 }
 
                 case 'downloadImages':
-                    console.log('Background: Received downloadImages request with', request.images?.length || 0, 'images');
-                    sendResponse(await this.batchCoordinator.start(request, sender.tab?.id));
+                    sendResponse(await this.batchCoordinator.start(request as StartBatchRequest, sender.tab?.id));
                     break;
 
-                case 'getBatchTaskState':
+                case 'getBatchTaskState': {
                     const snapshot = await this.batchCoordinator.getSnapshot();
                     sendResponse({
                         snapshot,
                         matchesTargetTab: sender.tab?.id === undefined || snapshot?.targetTabId === sender.tab.id
                     });
                     break;
+                }
 
                 case 'autoBatchWindowReady':
-                    sendResponse({ accepted: await this.batchCoordinator.acceptAutoBatchWindow(request, sender.tab?.id) });
+                    sendResponse({ accepted: await this.batchCoordinator.acceptAutoBatchWindow(request as AutoBatchWindowRequest, sender.tab?.id) });
                     break;
 
                 case 'finishAutoBatchSession':
@@ -342,16 +344,6 @@ class PinVaultProBackground {
                     sendResponse({ success: await this.batchCoordinator.cancel(request.jobId) });
                     break;
 
-                case 'getDownloadStats':
-                    const stats = this.getDownloadStats();
-                    sendResponse({ stats });
-                    break;
-
-                case 'openOptionsPage':
-                    chrome.runtime.openOptionsPage();
-                    sendResponse({ success: true });
-                    break;
-
                 default:
                     console.warn('Background: Unknown action:', request.action);
                     sendResponse({ error: 'Unknown action' });
@@ -363,8 +355,7 @@ class PinVaultProBackground {
         }
     }
 
-    handleTabUpdate(tabId, changeInfo, tab) {
-        // Inject content script if navigating to Pinterest
+    handleTabUpdate(tabId: number, changeInfo: { status?: string }, tab: chrome.tabs.Tab) {
         if (changeInfo.status === 'complete' && tab.url && this.isPinterestUrl(tab.url)) {
             const contentScriptFile = this.getPrimaryContentScriptFile();
             if (!contentScriptFile) {
@@ -372,42 +363,41 @@ class PinVaultProBackground {
                 return;
             }
 
-            // Check if content script is already injected
             chrome.scripting.executeScript({
-                target: { tabId: tabId },
+                target: { tabId },
                 func: () => window.pinVaultContentLoaded || false
-            }).then(results => {
-                if (!results[0].result) {
-                    // Content script not loaded, inject it
+            }).then((results) => {
+                if (!results[0]?.result) {
                     chrome.scripting.executeScript({
-                        target: { tabId: tabId },
+                        target: { tabId },
                         files: [contentScriptFile]
-                    }).catch(error => {
+                    }).catch((error: Error) => {
                         console.log('Content script injection skipped:', error.message);
                     });
                 }
-            }).catch(error => {
-                // Tab might not be ready, try injecting anyway
+            }).catch(() => {
                 chrome.scripting.executeScript({
-                    target: { tabId: tabId },
+                    target: { tabId },
                     files: [contentScriptFile]
-                }).catch(err => {
+                }).catch((err: Error) => {
                     console.log('Content script injection failed:', err.message);
                 });
             });
         }
     }
 
-    getPrimaryContentScriptFile() {
+    getPrimaryContentScriptFile(): string | null {
         const contentScripts = chrome.runtime.getManifest().content_scripts;
         const firstEntry = contentScripts && contentScripts[0];
         const firstScript = firstEntry?.js?.[0];
         return typeof firstScript === 'string' && firstScript.length > 0 ? firstScript : null;
     }
 
-    async handleContextMenuClick(info, tab) {
-        const sendFeedback = async (kind: 'success' | 'error', message: string) => {
+    async handleContextMenuClick(info: chrome.contextMenus.OnClickData, tab?: chrome.tabs.Tab) {
+        let language: 'en' | 'zh' = 'en';
+        const sendFeedback = async (kind: 'success' | 'error', enMessage: string, zhMessage?: string) => {
             if (typeof tab?.id !== 'number') return;
+            const message = language === 'zh' && zhMessage ? zhMessage : enMessage;
             await chrome.tabs.sendMessage(tab.id, {
                 action: 'contextMenuFeedback',
                 kind,
@@ -416,20 +406,20 @@ class PinVaultProBackground {
         };
 
         try {
+            const settings = await chrome.storage.sync.get({
+                language: 'en',
+                filenameFormat: 'title_date',
+                highQuality: true,
+                singleImageDownloadMethod: 'aria2'
+            });
+            language = normalizeLanguage(settings.language);
+
             const imageUrl = info.srcUrl;
             if (!imageUrl || !this.isPinterestImageUrl(imageUrl)) {
                 return;
             }
 
-            // Get user settings
-            const settings = await chrome.storage.sync.get({
-                filenameFormat: 'title_date',
-                highQuality: true,
-                singleImageDownloadMethod: 'aria2'
-            });
-
-            // Prepare image data
-            const imageData = {
+            const imageData: SingleImageData = {
                 url: settings.highQuality === false ? imageUrl : this.getHighQualityUrl(imageUrl),
                 title: this.extractTitleFromUrl(imageUrl) || 'Pinterest Image',
                 board: 'Pinterest',
@@ -443,34 +433,34 @@ class PinVaultProBackground {
             }
 
             if (result.success) {
-                await sendFeedback('success', 'PinPinto download started.');
-                console.log('Download Started:', imageData.title);
+                await sendFeedback('success', 'PinPinto download started.', 'PinPinto 已开始下载。');
             } else {
-                await sendFeedback('error', 'PinPinto download failed. Check your settings and try again.');
+                await sendFeedback('error', 'PinPinto download failed. Check your settings and try again.', 'PinPinto 下载失败，请检查设置后重试。');
             }
         } catch (error) {
             console.error('Error handling context menu click:', error);
-            await sendFeedback('error', 'PinPinto download failed. Check your settings and try again.');
+            await sendFeedback('error', 'PinPinto download failed. Check your settings and try again.', 'PinPinto 下载失败，请检查设置后重试。');
         }
     }
 
-    async downloadSingleImage(imageData, settings, targetTabId = null, imageId = null): Promise<SingleImageDownloadResult> {
-        return this.singleImageDownloads.start({ imageData, settings, targetTabId, imageId });
+    async downloadSingleImage(
+        imageData: SingleImageData,
+        settings: SingleImageSettings,
+        targetTabId: number | null = null,
+        imageId: string | null = null
+    ): Promise<SingleImageDownloadResult> {
+        return this.singleImageDownloads.start({ imageData, settings, targetTabId: targetTabId ?? null, imageId: imageId ?? null });
     }
 
-    normalizeImageUrlForDeduplication(image, settings) {
+    normalizeImageUrlForDeduplication(image: DownloadImage, settings: Record<string, unknown>): string {
         return normalizeImageUrlForDeduplicationHelper(image, settings, (url) => this.getHighQualityUrl(url));
     }
 
-    getDownloadCandidateUrls(rawUrl, highQualityEnabled) {
+    getDownloadCandidateUrls(rawUrl: string, highQualityEnabled: boolean): string[] {
         return getDownloadCandidateUrlsHelper(rawUrl, highQualityEnabled, (url) => this.getHighQualityUrl(url));
     }
 
-    ensureUniqueFilename(filename, usedFilenames) {
-        return ensureUniqueFilenameHelper(filename, usedFilenames);
-    }
-
-    async cancelDownload(downloadId) {
+    async cancelDownload(downloadId: number) {
         try {
             await chrome.downloads.cancel(downloadId);
             this.activeDownloads.delete(downloadId);
@@ -480,28 +470,19 @@ class PinVaultProBackground {
         }
     }
 
-    async sendMessageToAllExtensionPages(message) {
+    async sendMessageToAllExtensionPages(message: Record<string, unknown>) {
         try {
-            // Send to runtime (popup)
-            chrome.runtime.sendMessage(message).catch(() => {
-                // Ignore if popup is not open
-            });
-
-            // Send to all tabs with our extension content
-            const tabs = await chrome.tabs.query({});
-            for (const tab of tabs) {
-                if (tab.url && (tab.url.includes(chrome.runtime.id) || tab.url.includes('pinterest'))) {
-                    chrome.tabs.sendMessage(tab.id, message).catch(() => {
-                        // Ignore errors for tabs that don't have our content script
-                    });
-                }
+            if (typeof chrome.runtime?.sendMessage === 'function') {
+                await Promise.resolve(chrome.runtime.sendMessage(message)).catch(() => {
+                    // Ignore when no popup or sidebar view is currently open.
+                });
             }
         } catch (error) {
             console.log('Error sending message to extension pages:', error);
         }
     }
 
-    async handleDownloadChange(downloadDelta) {
+    async handleDownloadChange(downloadDelta: chrome.downloads.DownloadDelta) {
         await this.runtimeState.waitUntilReady();
         const downloadId = downloadDelta.id;
         const downloadInfo = this.activeDownloads.get(downloadId);
@@ -525,23 +506,35 @@ class PinVaultProBackground {
         }
     }
 
-    async handleDownloadFilename(downloadItem, suggest) {
+    async handleDownloadFilename(
+        downloadItem: chrome.downloads.DownloadItem,
+        suggest: (suggestion?: chrome.downloads.FilenameSuggestion) => void
+    ) {
         await this.runtimeState.waitUntilReady();
-        // Allow custom filename logic if needed
+        const extensionId = typeof chrome.runtime?.id === 'string' ? chrome.runtime.id : '';
+        if (downloadItem.byExtensionId && extensionId && downloadItem.byExtensionId !== extensionId) {
+            suggest();
+            return;
+        }
         const downloadInfo = this.activeDownloads.get(downloadItem.id);
-        const pendingFilename = await this.runtimeState.takeRequestedFilename(downloadItem.url);
+        const ownedByExtension = Boolean(downloadInfo) || (Boolean(extensionId) && downloadItem.byExtensionId === extensionId);
 
         if (downloadInfo?.requestedFilename) {
+            await this.runtimeState.discardRequestedFilename(downloadItem.url);
             suggest({
                 filename: downloadInfo.requestedFilename,
                 conflictAction: 'uniquify'
             });
-        } else if (pendingFilename) {
+            return;
+        }
+
+        const pendingFilename = await this.runtimeState.takeRequestedFilename(downloadItem.url, ownedByExtension);
+        if (pendingFilename) {
             suggest({
                 filename: pendingFilename,
                 conflictAction: 'uniquify'
             });
-        } else if (downloadInfo && downloadInfo.settings.customPath) {
+        } else if (downloadInfo && typeof downloadInfo.settings.customPath === 'string' && downloadInfo.settings.customPath) {
             suggest({
                 filename: downloadInfo.settings.customPath + '/' + downloadItem.filename,
                 conflictAction: 'uniquify'
@@ -551,89 +544,47 @@ class PinVaultProBackground {
         }
     }
 
-    generateFilename(imageData, format) {
-        const timestamp = this.formatLocalTimestamp();
-        return this.buildSingleFilename(timestamp, imageData.url, imageData.originalFilename);
-    }
-
-    formatLocalTimestamp(date = new Date()) {
+    formatLocalTimestamp(date = new Date()): string {
         return formatLocalTimestampHelper(date);
     }
 
-    buildSingleFilename(timestamp, url, originalFilename) {
-        return buildSingleFilenameHelper(timestamp, url, originalFilename);
-    }
-
-    buildIndexedFilename(sequence, timestamp, url, originalFilename) {
+    buildIndexedFilename(sequence: number, timestamp: string, url: string, originalFilename?: string): string {
         return buildIndexedFilenameHelper(sequence, timestamp, url, originalFilename);
     }
 
-    async rememberRequestedFilename(url, filename) {
+    async rememberRequestedFilename(url: string, filename: string) {
         await this.runtimeState.rememberRequestedFilename(url, filename);
     }
 
-    resolveImageExtension(url, originalFilename) {
-        return resolveImageExtensionHelper(url, originalFilename);
+    async discardRequestedFilename(url: string) {
+        await this.runtimeState.discardRequestedFilename(url);
     }
 
-    extractExtensionFromPath(pathValue) {
-        return extractExtensionFromPathHelper(pathValue);
-    }
-
-    generateFolderPath(imageData, settings) {
-        return generateFolderPathHelper(imageData, settings);
-    }
-
-    extractDomainFromUrl(url) {
-        return extractDomainFromUrlHelper(url);
-    }
-
-    getHighQualityUrl(url) {
+    getHighQualityUrl(url: string): string {
         if (url.includes('pinimg.com')) {
-            const highQualityUrl = getHighQualityUrlHelper(url);
-            console.log('Original URL:', url);
-            console.log('High Quality URL:', highQualityUrl);
-            return highQualityUrl;
+            return getHighQualityUrlHelper(url);
         }
         return url;
     }
 
-    isPinterestUrl(url) {
+    isPinterestUrl(url: string): boolean {
         return isPinterestPageUrl(url);
     }
 
-    isPinterestImageUrl(url) {
+    isPinterestImageUrl(url: string): boolean {
         return url.includes('pinimg.com') || url.includes('pinterest.com');
     }
 
-    extractTitleFromUrl(url) {
-        // Try to extract meaningful title from URL
+    extractTitleFromUrl(url: string): string {
         const urlParts = url.split('/');
-        const filename = urlParts[urlParts.length - 1];
-        return filename.split('.')[0].replace(/[_\-]/g, ' ');
+        const filename = urlParts[urlParts.length - 1] ?? '';
+        return (filename.split('.')[0] ?? '').replace(/[_\-]/g, ' ');
     }
 
-    extractFilenameFromUrl(url) {
+    extractFilenameFromUrl(url: string): string {
         return extractFilenameFromUrlHelper(url);
-    }
-
-    getDownloadStats() {
-        const active = Array.from(this.activeDownloads.values());
-
-        return {
-            activeDownloads: active.length,
-            completedDownloads: active.filter(d => d.status === 'complete').length,
-            failedDownloads: active.filter(d => d.error).length,
-            totalDataTransferred: active.reduce((sum, d) => sum + (d.bytesReceived || 0), 0)
-        };
     }
 }
 
 // Initialize background script
 new PinVaultProBackground();
-
-
-
-
-
-

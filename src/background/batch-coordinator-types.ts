@@ -39,6 +39,7 @@ export type BatchCoordinatorHost = {
     formatLocalTimestamp: () => string;
     broadcast: (message: Record<string, unknown>) => void | Promise<void>;
     rememberRequestedFilename?: (url: string, requestedFilename: string) => Promise<void>;
+    discardRequestedFilename?: (url: string) => Promise<void>;
 };
 
 export type StartBatchRequest = {

@@ -45,6 +45,7 @@ type BatchDownloadContext = {
     extractFilenameFromUrl: (url: string) => string;
     formatLocalTimestamp: () => string;
     rememberRequestedFilename?: (url: string, requestedFilename: string) => Promise<void>;
+    discardRequestedFilename?: (url: string) => Promise<void>;
 };
 
 type IndexedImage = BlobJobEntry & { image: BatchImage };
@@ -122,6 +123,7 @@ export async function runBatchDownload(
                 });
                 context.throwIfBatchCancelled(batchJob);
             } catch (error) {
+                await context.discardRequestedFilename?.(blobResult.objectUrl).catch(() => {});
                 if (typeof zipDownloadId === 'number') await chrome.downloads.cancel(zipDownloadId).catch(() => {});
                 await context.blobHost.cancel(blobJobId).catch(() => {});
                 await context.blobHost.release(blobJobId).catch(() => {});
@@ -167,6 +169,7 @@ async function waitForBlobResult(
         (value) => ({ done: true as const, value }),
         (error) => Promise.reject(error)
     );
+    let lastProgressKey = '';
     while (true) {
         const outcome = await Promise.race([
             pendingResult,
@@ -181,7 +184,11 @@ async function waitForBlobResult(
         const details = status.zipProgress > 0
             ? `打包进度：${Math.round(status.zipProgress)}%`
             : `已处理 ${status.completedEntries}/${totalImages} 张图片。`;
-        context.sendProgressUpdate(batchJob, progress, details);
+        const progressKey = `${Math.round(progress)}|${details}`;
+        if (progressKey !== lastProgressKey) {
+            lastProgressKey = progressKey;
+            context.sendProgressUpdate(batchJob, progress, details);
+        }
     }
 }
 

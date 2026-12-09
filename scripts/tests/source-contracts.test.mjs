@@ -370,3 +370,23 @@ test('main code files remain below the 700-line AGENTS threshold', async () => {
     );
   }
 });
+
+test('content styles have balanced braces, panels are offline-ready, and board extraction skips search paths', async () => {
+  const [stylesSource, popupHtml, sidebarHtml, pinMetadata] = await Promise.all([
+    readWorkspaceFile('src/content/styles.ts'),
+    readWorkspaceFile('popup.html'),
+    readWorkspaceFile('sidebar.html'),
+    readWorkspaceFile('src/content/pin-metadata.ts')
+  ]);
+  const openBraces = (stylesSource.match(/\{/g) || []).length;
+  const closeBraces = (stylesSource.match(/\}/g) || []).length;
+  assert.equal(openBraces, closeBraces, 'content styles must have balanced braces');
+  assert.doesNotMatch(stylesSource, /\.pinvault-loading/);
+
+  for (const html of [popupHtml, sidebarHtml]) {
+    assert.doesNotMatch(html, /fonts\.googleapis\.com|fonts\.gstatic\.com/);
+    assert.match(html, /extension-panel-base\.css/);
+  }
+  assert.doesNotMatch(popupHtml, /id="themeToggle"|id="themeSelector"|id="proFeatures"/);
+  assert.match(pinMetadata, /NON_BOARD_SEGMENTS/);
+});

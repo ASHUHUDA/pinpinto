@@ -65,12 +65,14 @@ export class ContentSessionStore {
         if (this.selectedImages.has(imageId)) {
             this.selectedImages.delete(imageId);
             imageData.overlay.classList.remove('selected');
+            imageData.overlay.setAttribute('aria-checked', 'false');
             imageData.container.classList.remove('pinvault-selected');
             imageData.element.setAttribute('data-pinvault-selected', 'false');
             checkbox.textContent = '[ ]';
         } else {
             this.selectedImages.add(imageId);
             imageData.overlay.classList.add('selected');
+            imageData.overlay.setAttribute('aria-checked', 'true');
             imageData.container.classList.add('pinvault-selected');
             imageData.element.setAttribute('data-pinvault-selected', 'true');
             checkbox.textContent = '[x]';
@@ -87,6 +89,7 @@ export class ContentSessionStore {
 
         this.selectedImages.add(imageId);
         imageData.overlay.classList.add('selected');
+        imageData.overlay.setAttribute('aria-checked', 'true');
         imageData.container.classList.add('pinvault-selected');
         imageData.element.setAttribute('data-pinvault-selected', 'true');
         checkbox.textContent = '[x]';
@@ -104,6 +107,7 @@ export class ContentSessionStore {
 
             const checkbox = imageData.overlay.querySelector('.pinvault-checkbox');
             imageData.overlay.classList.remove('selected', 'success', 'error');
+            imageData.overlay.setAttribute('aria-checked', 'false');
             imageData.container.classList.remove('pinvault-selected');
             imageData.element.setAttribute('data-pinvault-selected', 'false');
             if (checkbox instanceof HTMLElement) checkbox.textContent = '[ ]';

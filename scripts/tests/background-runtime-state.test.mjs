@@ -60,3 +60,18 @@ test('runtime metadata keeps the newest bounded entries', async () => {
     assert.equal(state[BACKGROUND_RUNTIME_STATE_KEY].requestedFilenames.length, 128);
     assert.deepEqual(state[BACKGROUND_RUNTIME_STATE_KEY].requestedFilenames[0], ['blob:3', 'file-3.zip']);
 });
+
+test('requested filename isolation skips blind FIFO fallback when disallowed and supports discard cleanup', async () => {
+    const state = installStorage();
+    const { BackgroundRuntimeState } = await loadTsModule('src/background/runtime-state.ts');
+    const runtimeState = new BackgroundRuntimeState();
+    await runtimeState.waitUntilReady();
+
+    await runtimeState.rememberRequestedFilename('blob:pinpinto', 'PinPinto/a.zip');
+    assert.equal(await runtimeState.takeRequestedFilename('https://unrelated.example/file.pdf', false), undefined);
+    assert.equal(await runtimeState.takeRequestedFilename('blob:pinpinto', false), 'PinPinto/a.zip');
+
+    await runtimeState.rememberRequestedFilename('blob:failed', 'PinPinto/b.zip');
+    await runtimeState.discardRequestedFilename('blob:failed');
+    assert.deepEqual(state.pinpintoBackgroundRuntimeState.requestedFilenames, []);
+});

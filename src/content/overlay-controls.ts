@@ -1,6 +1,9 @@
+import { CONTENT_TRANSLATIONS, type SupportedLanguage } from '../shared/ui-translations';
+
 type OverlayControlCallbacks = {
     onToggleSelection: () => void;
     onDownloadSingle: (button: HTMLButtonElement) => Promise<void>;
+    language?: SupportedLanguage;
 };
 
 type OverlayControlElements = {
@@ -12,6 +15,8 @@ export function createOverlayControls(
     imageId: string,
     callbacks: OverlayControlCallbacks
 ): OverlayControlElements {
+    const lang = callbacks.language ?? 'en';
+    const copy = CONTENT_TRANSLATIONS[lang];
     const consumeEvent = (event: Event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -29,6 +34,10 @@ export function createOverlayControls(
     const overlay = document.createElement('div');
     overlay.className = 'pinvault-overlay';
     overlay.dataset.imageId = imageId;
+    overlay.setAttribute('role', 'checkbox');
+    overlay.setAttribute('aria-checked', 'false');
+    overlay.setAttribute('aria-label', copy.selectImage);
+    overlay.setAttribute('tabindex', '0');
 
     const checkbox = document.createElement('span');
     checkbox.className = 'pinvault-checkbox';
@@ -39,19 +48,25 @@ export function createOverlayControls(
         consumeEvent(e);
         callbacks.onToggleSelection();
     });
+    overlay.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            consumeEvent(e);
+            callbacks.onToggleSelection();
+        }
+    });
 
     const singleDownloadBtn = document.createElement('button');
     singleDownloadBtn.className = 'pinvault-single-download-btn';
     singleDownloadBtn.type = 'button';
-    singleDownloadBtn.title = 'Download this image';
-    singleDownloadBtn.setAttribute('aria-label', 'Download this image');
+    singleDownloadBtn.title = copy.downloadTitle;
+    singleDownloadBtn.setAttribute('aria-label', copy.downloadTitle);
     singleDownloadBtn.innerHTML = `
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                     <path d="M12 3v10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
                     <path d="M8 10.5L12 14.5L16 10.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                     <path d="M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
                 </svg>
-                <span class="pinvault-single-download-btn-label">Download</span>
+                <span class="pinvault-single-download-btn-label">${copy.download}</span>
             `;
 
     // Pinterest card on homepage binds click handlers aggressively.

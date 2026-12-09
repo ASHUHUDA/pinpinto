@@ -38,18 +38,13 @@ export function scanPinterestImages(
     onComplete: () => void = () => {}
 ): void {
     const candidates = new Set<HTMLImageElement>();
-    PINTEREST_IMAGE_SELECTORS.forEach((selector) => {
-        root.querySelectorAll(selector).forEach((element) => {
-            if (element instanceof HTMLImageElement) {
-                candidates.add(element);
-                return;
-            }
-            const image = element.closest('picture')?.querySelector('img')
-                || element.closest('div')?.querySelector('img');
-            if (image) candidates.add(image);
-        });
+    root.querySelectorAll('picture source[srcset*="pinimg.com"]').forEach((element) => {
+        const image = element.closest('picture')?.querySelector('img')
+            || element.closest('div')?.querySelector('img');
+        if (image && !image.dataset.pinvaultProcessed) candidates.add(image);
     });
     root.querySelectorAll('img').forEach((image) => {
+        if (image.dataset.pinvaultProcessed) return;
         if (isValidPinterestImage(image)) candidates.add(image);
     });
 

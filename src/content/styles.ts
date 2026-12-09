@@ -110,6 +110,25 @@ export const PINPINTO_CONTENT_STYLE_TEXT = `
                 color: #fff;
             }
 
+            .pinvault-single-download-btn:disabled {
+                opacity: 0.86;
+                cursor: wait;
+                transform: none;
+            }
+
+            .pinvault-single-download-btn.uncertain {
+                background: rgba(245, 158, 11, 0.95);
+                border-color: #92400e;
+                color: #1f2937;
+                cursor: not-allowed;
+            }
+
+            .pinvault-overlay:focus-visible,
+            .pinvault-single-download-btn:focus-visible {
+                outline: 2px solid #10b981;
+                outline-offset: 2px;
+            }
+
             .pinvault-single-download-btn svg {
                 flex-shrink: 0;
             }
@@ -149,25 +168,6 @@ export const PINPINTO_CONTENT_STYLE_TEXT = `
 
             .pinvault-context-menu-feedback.error {
                 background: rgba(220, 53, 69, 0.96);
-            }
-
-                position: fixed;
-                top: 20px;
-                right: 20px;
-                background: rgba(0, 123, 255, 0.9);
-                color: white;
-                padding: 12px 20px;
-                border-radius: 25px;
-                font-size: 14px;
-                font-weight: 500;
-                z-index: 10000;
-                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-                transition: all 0.3s ease;
-            }
-
-            .pinvault-loading.hidden {
-                opacity: 0;
-                transform: translateY(-20px);
             }
 
             .pinvault-scroll-indicator {

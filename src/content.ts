@@ -1,8 +1,8 @@
 // Content script for PinPinto Extension
-console.log('PinPinto content script: Starting to load...');
 import { createOverlayControls as createImageOverlayControls } from './content/overlay-controls';
 import { showContextMenuFeedback } from './content/context-menu-feedback';
 import { AutoBatchSessionController, restoreAutoBatchSession } from './content/auto-batch-session';
+import { AutoScrollController } from './content/auto-scroller';
 import { AutoSelectionController } from './content/auto-selection';
 import { classifyPinterestImage } from './content/image-classifier';
 import {
@@ -11,9 +11,18 @@ import {
     isValidPinterestImage,
     scanPinterestImages
 } from './content/image-scanner';
+import {
+    extractBoardName,
+    extractImageTitle,
+    extractOriginalFilename,
+    findImageContainer,
+    findOverlayHost,
+    isOwnInjectedNode
+} from './content/pin-metadata';
 import { ContentSessionStore } from './content/session-store';
 import { SingleDownloadController, type SingleDownloadSettlement } from './content/single-download-state';
 import { PINPINTO_CONTENT_STYLE_ID, PINPINTO_CONTENT_STYLE_TEXT } from './content/styles';
+import { CONTENT_TRANSLATIONS, normalizeLanguage, type SupportedLanguage } from './shared/ui-translations';
 
 export { };
 // Prevent multiple instances
@@ -21,21 +30,18 @@ if (window.pinVaultContentLoaded) {
     console.log('PinPinto content script already loaded, skipping...');
 } else {
     window.pinVaultContentLoaded = true;
-    console.log('PinPinto content script loading for first time...');
 
     class PinVaultContent {
         session: ContentSessionStore;
-        isAutoScrolling: boolean;
-        scrollInterval: number | null;
-        scanInterval: number | null;
+        autoScroller: AutoScrollController;
         observer: MutationObserver | null;
-        lastScrollHeight: number;
-        scrollAttempts: number;
-        maxScrollAttempts: number;
-        autoScrollStopReason: 'manual' | 'exhausted' | null;
-        autoScrollStoppedAt: number | null;
         scanTimeout?: number;
         scanSuppressedUntil: number;
+        scanInProgress: boolean;
+        rescanPending: boolean;
+        language: SupportedLanguage;
+        lastNotifiedTotal: number;
+        lastNotifiedSelected: number;
         contextMenuImage?: HTMLImageElement | null;
         autoBatchSession: AutoBatchSessionController;
         autoSelection: AutoSelectionController;
@@ -43,16 +49,17 @@ if (window.pinVaultContentLoaded) {
 
         constructor() {
             this.session = new ContentSessionStore();
-            this.isAutoScrolling = false;
-            this.scrollInterval = null;
-            this.scanInterval = null;
             this.observer = null;
-            this.lastScrollHeight = 0;
-            this.scrollAttempts = 0;
-            this.maxScrollAttempts = 5;
-            this.autoScrollStopReason = null;
-            this.autoScrollStoppedAt = null;
             this.scanSuppressedUntil = 0;
+            this.scanInProgress = false;
+            this.rescanPending = false;
+            this.language = 'en';
+            this.lastNotifiedTotal = -1;
+            this.lastNotifiedSelected = -1;
+            this.autoScroller = new AutoScrollController({
+                onScan: () => this.scanForImages(),
+                getIndicatorText: () => CONTENT_TRANSLATIONS[this.language].scrollRunning
+            });
             this.autoSelection = new AutoSelectionController((imageId) => this.session.selectImage(imageId));
             this.singleDownloads = new SingleDownloadController();
             this.autoBatchSession = new AutoBatchSessionController({
@@ -69,7 +76,7 @@ if (window.pinVaultContentLoaded) {
                 startAutoScroll: () => this.startAutoScroll(),
                 pauseAutoScroll: () => this.stopAutoScroll('manual', true),
                 stopAutoScroll: () => this.stopAutoScroll('manual'),
-                getAutoScrollStopReason: () => this.autoScrollStopReason,
+                getAutoScrollStopReason: () => this.autoScroller.stopReason,
                 sendMessage: (message) => chrome.runtime.sendMessage(message)
             });
 
@@ -79,18 +86,65 @@ if (window.pinVaultContentLoaded) {
             this.init();
         }
 
+        get isAutoScrolling(): boolean {
+            return this.autoScroller.isAutoScrolling;
+        }
+
         init() {
-            console.log('PinPinto content script initializing...');
             try {
                 this.injectStyles();
+                this.setupLanguageSync();
                 this.setupMessageListener();
                 this.scanForImages();
                 this.setupMutationObserver();
                 this.setupContextMenu();
                 void restoreAutoBatchSession(this.autoBatchSession);
-                console.log('PinPinto content script initialized successfully');
             } catch (error) {
                 console.error('PinPinto content script initialization error:', error);
+            }
+        }
+
+        setupLanguageSync() {
+            const storageSync = chrome.storage?.sync;
+            if (typeof storageSync?.get === 'function') {
+                void storageSync.get({ language: 'en' }).then((settings) => {
+                    this.applyLanguage(normalizeLanguage(settings?.language));
+                }).catch(() => {});
+            }
+            const onChanged = chrome.storage?.onChanged;
+            if (typeof onChanged?.addListener === 'function') {
+                onChanged.addListener((changes, areaName) => {
+                    if (areaName !== 'sync' || !changes.language) return;
+                    this.applyLanguage(normalizeLanguage(changes.language.newValue));
+                });
+            }
+        }
+
+        applyLanguage(language: SupportedLanguage) {
+            if (this.language === language) return;
+            this.language = language;
+            this.singleDownloads.setLanguage(language);
+            this.autoScroller.refreshIndicator();
+            const label = CONTENT_TRANSLATIONS[language].selectImage;
+            this.session.imageElements.forEach((record) => {
+                record.overlay.setAttribute('aria-label', label);
+            });
+        }
+
+        notifyPageStatsChanged(force = false) {
+            const total = this.session.imageElements.size;
+            const selectedCount = this.session.selectedImages.size;
+            if (!force && total === this.lastNotifiedTotal && selectedCount === this.lastNotifiedSelected) {
+                return;
+            }
+            this.lastNotifiedTotal = total;
+            this.lastNotifiedSelected = selectedCount;
+            if (typeof chrome.runtime?.sendMessage === 'function') {
+                void Promise.resolve(chrome.runtime.sendMessage({
+                    action: 'pageStatsChanged',
+                    total,
+                    selectedCount
+                })).catch(() => {});
             }
         }
 
@@ -104,25 +158,23 @@ if (window.pinVaultContentLoaded) {
         }
 
         setupMessageListener() {
-            console.log('PinPinto: Setting up message listener...');
-            chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-                console.log('PinPinto: Received message:', request);
+            chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
                 try {
                     switch (request.action) {
                         case 'ping':
                             sendResponse({ status: 'ready' });
                             break;
 
-                        case 'getImageCounts':
+                        case 'getImageCounts': {
                             // Rescan before returning counts to ensure we have latest data
                             this.scanForImages();
                             const selectedIds = Array.from(this.session.selectedImages);
-                            console.log(`Content script image counts: ${this.session.imageElements.size} total, ${selectedIds.length} selected`);
                             sendResponse({
                                 total: this.session.imageElements.size,
                                 selected: selectedIds
                             });
                             break;
+                        }
 
                         case 'selectAllImages':
                             this.selectAllImages();
@@ -180,19 +232,19 @@ if (window.pinVaultContentLoaded) {
 
                         case 'getAutoScrollStatus':
                             sendResponse({
-                                isAutoScrolling: this.isAutoScrolling,
-                                stopReason: this.autoScrollStopReason,
-                                stoppedAt: this.autoScrollStoppedAt,
-                                scrollAttempts: this.scrollAttempts,
-                                maxScrollAttempts: this.maxScrollAttempts
+                                isAutoScrolling: this.autoScroller.isAutoScrolling,
+                                stopReason: this.autoScroller.stopReason,
+                                stoppedAt: this.autoScroller.stoppedAt,
+                                scrollAttempts: this.autoScroller.scrollAttempts,
+                                maxScrollAttempts: this.autoScroller.maxScrollAttempts
                             });
                             break;
 
-                        case 'getSelectedImages':
+                        case 'getSelectedImages': {
                             const images = this.getSelectedImagesData(request.settings);
-                            console.log(`Content script getSelectedImages: returning ${images.length} image data objects`);
                             sendResponse({ images });
                             break;
+                        }
 
                         case 'getImagesInRange':
                             sendResponse({
@@ -243,7 +295,7 @@ if (window.pinVaultContentLoaded) {
                     }
                 } catch (error) {
                     console.error('Error handling message:', error);
-                    sendResponse({ error: error.message });
+                    sendResponse({ error: error instanceof Error ? error.message : String(error) });
                 }
 
                 return true; // Keep message channel open for async response
@@ -252,20 +304,27 @@ if (window.pinVaultContentLoaded) {
 
         scanForImages() {
             if (Date.now() < this.scanSuppressedUntil) return;
-            console.log('PinPinto: Scanning for images...');
+            if (this.scanInProgress) {
+                this.rescanPending = true;
+                return;
+            }
+            this.scanInProgress = true;
             const beforeCount = this.session.imageElements.size;
             scanPinterestImages(document, (image) => this.processImage(image), () => {
+                this.scanInProgress = false;
                 const afterCount = this.session.imageElements.size;
                 const newImages = afterCount - beforeCount;
-
-                if (newImages > 0) {
-                    console.log(`PinPinto: Found ${newImages} new images. Total: ${afterCount}`);
-                }
 
                 // Dispatch custom event to notify about image count update after all batches finish.
                 window.dispatchEvent(new CustomEvent('pinvaultImagesUpdated', {
                     detail: { total: afterCount, new: newImages }
                 }));
+                this.notifyPageStatsChanged();
+
+                if (this.rescanPending) {
+                    this.rescanPending = false;
+                    this.scanForImages();
+                }
             });
         }
 
@@ -292,11 +351,13 @@ if (window.pinVaultContentLoaded) {
             const overlayHost = this.findOverlayHost(container);
             if (!overlayHost) return;
 
-            // Make container relative positioned
-            if (getComputedStyle(overlayHost).position === 'static') {
-                overlayHost.style.position = 'relative';
+            // Make container relative positioned when needed without redundant style reads.
+            if (!overlayHost.classList.contains('pinvault-image-container')) {
+                if (!overlayHost.style.position && getComputedStyle(overlayHost).position === 'static') {
+                    overlayHost.style.position = 'relative';
+                }
+                overlayHost.classList.add('pinvault-image-container');
             }
-            overlayHost.classList.add('pinvault-image-container');
 
             // Create overlay
             const { controls, selectOverlay } = this.createOverlayControls(imageId);
@@ -330,53 +391,18 @@ if (window.pinVaultContentLoaded) {
         }
 
         findImageContainer(img: HTMLElement) {
-            let container = img.parentElement;
-
-            // Look for common Pinterest container classes
-            const containerSelectors = [
-                '[data-test-id="pin"]',
-                '[data-test-id="visual-search-pin"]',
-                '.GrowthUnauthPin',
-                '.Pin',
-                '.pinWrapper'
-            ];
-
-            // Traverse up to find a suitable container
-            for (let i = 0; i < 6 && container; i++) {
-                if (containerSelectors.some(selector => container?.matches && container.matches(selector))) {
-                    return container;
-                }
-                container = container.parentElement;
-            }
-
-            // Fallback to checking bounding sizes
-            container = img.parentElement;
-            for (let i = 0; i < 4 && container; i++) {
-                if (container.clientWidth > 100 && container.clientHeight > 100) {
-                    return container;
-                }
-                container = container.parentElement;
-            }
-
-            // Fallback to direct parent
-            return img.parentElement;
+            return findImageContainer(img);
         }
 
         findOverlayHost(container: HTMLElement) {
-            // 首页卡片常见结构是 <a> 包裹图片，若把按钮插在 <a> 内会触发跳转。
-            // 这里强制把覆盖层挂到链接外层，避免点击单图按钮时被页面导航事件抢占。
-            const linkAncestor = container.closest('a[href]');
-            if (linkAncestor?.parentElement) {
-                return linkAncestor.parentElement as HTMLElement;
-            }
-
-            return container;
+            return findOverlayHost(container);
         }
 
-        createOverlayControls(imageId) {
+        createOverlayControls(imageId: string) {
             const controls = createImageOverlayControls(imageId, {
                 onToggleSelection: () => this.toggleImageSelection(imageId),
-                onDownloadSingle: (button) => this.downloadSingleImage(imageId, button)
+                onDownloadSingle: (button) => this.downloadSingleImage(imageId, button),
+                language: this.language
             });
             const button = controls.controls.querySelector('.pinvault-single-download-btn');
             if (button instanceof HTMLButtonElement) this.singleDownloads.register(imageId, button);
@@ -405,14 +431,14 @@ if (window.pinVaultContentLoaded) {
                 }).catch((error) => {
                     if (settings.singleImageDownloadMethod === 'aria2') return {
                         success: false, state: 'uncertain',
-                        error: 'Background response lost. Check the downloader queue before retrying.'
+                        error: CONTENT_TRANSLATIONS[this.language].aria2LostReply
                     };
                     throw error;
                 });
             });
         }
 
-        getHighQualityUrl(img) {
+        getHighQualityUrl(img: HTMLImageElement) {
             return getHighQualityImageUrl(img);
         }
 
@@ -420,70 +446,41 @@ if (window.pinVaultContentLoaded) {
             return getOriginalImageUrl(img);
         }
 
-        extractImageTitle(container) {
-            // Try various selectors for Pinterest pin titles
-            const titleSelectors = [
-                '[data-test-id="pin-title"]',
-                '.Pin-title',
-                '.pinTitle',
-                'h3',
-                'h2',
-                '[role="button"] div',
-                'a[href*="/pin/"] div'
-            ];
-
-            for (const selector of titleSelectors) {
-                const titleElement = container.querySelector(selector);
-                if (titleElement && titleElement.textContent.trim()) {
-                    return titleElement.textContent.trim();
-                }
-            }
-
-            return 'Pinterest Image';
+        extractImageTitle(container: HTMLElement) {
+            return extractImageTitle(container);
         }
 
         extractBoardName() {
-            // Try to extract board name from URL or page
-            const url = window.location.href;
-            const boardMatch = url.match(/\/([^\/]+)\/([^\/]+)\//);
-
-            if (boardMatch && boardMatch[2]) {
-                return boardMatch[2];
-            }
-
-            // Try to find board name in page
-            const boardElement = document.querySelector('[data-test-id="board-name"], .boardName, .Board-name');
-            if (boardElement) {
-                return boardElement.textContent.trim();
-            }
-
-            return 'Pinterest';
+            return extractBoardName(window.location.href, document);
         }
 
-        extractOriginalFilename(img) {
-            const url = img.src || img.dataset.src || '';
-            const urlParts = url.split('/');
-            return urlParts[urlParts.length - 1] || 'image.jpg';
+        extractOriginalFilename(img: HTMLImageElement) {
+            return extractOriginalFilename(img);
         }
 
-        toggleImageSelection(imageId) {
+        toggleImageSelection(imageId: string) {
             this.session.toggleImageSelection(imageId);
+            this.notifyPageStatsChanged();
         }
 
         selectAllImages() {
             this.session.selectAllImages();
+            this.notifyPageStatsChanged();
         }
 
         deselectAllImages() {
             this.session.deselectAllImages();
+            this.notifyPageStatsChanged();
         }
 
         clearAllImages() {
             this.scanSuppressedUntil = Date.now() + 3000;
+            this.rescanPending = false;
             if (this.scanTimeout) {
                 clearTimeout(this.scanTimeout);
                 this.scanTimeout = undefined;
             }
+            this.autoScroller.clearPendingStopScan();
             this.autoBatchSession.reset();
             this.autoSelection.reset();
             this.singleDownloads.clear();
@@ -492,126 +489,41 @@ if (window.pinVaultContentLoaded) {
             window.dispatchEvent(new CustomEvent('pinvaultImagesUpdated', {
                 detail: { total: 0, new: 0 }
             }));
+            this.notifyPageStatsChanged(true);
         }
 
         startAutoScroll() {
             this.autoSelection.enable();
-            if (this.isAutoScrolling) return;
-
-            this.isAutoScrolling = true;
-            this.lastScrollHeight = document.body.scrollHeight;
-            this.scrollAttempts = 0;
-            this.autoScrollStopReason = null;
-            this.autoScrollStoppedAt = null;
-
-            // Show scroll indicator
-            this.showScrollIndicator();
-
-            // Start scanning for images more frequently during auto-scroll
-            this.scanInterval = setInterval(() => {
-                if (this.isAutoScrolling) {
-                    this.scanForImages();
-                }
-            }, 2000);
-
-            this.scrollInterval = setInterval(() => {
-                if (!this.isAutoScrolling) return;
-
-                const currentScrollHeight = document.body.scrollHeight;
-                const scrollY = window.scrollY;
-                const windowHeight = window.innerHeight;
-
-                // Check if we're at the bottom
-                if (scrollY + windowHeight >= currentScrollHeight - 100) {
-                    // Scroll down to load more content
-                    window.scrollBy(0, 500);
-
-                    // Check if new content was loaded
-                    setTimeout(() => {
-                        const newScrollHeight = document.body.scrollHeight;
-                        if (newScrollHeight === this.lastScrollHeight) {
-                            this.scrollAttempts++;
-                            if (this.scrollAttempts >= this.maxScrollAttempts) {
-                                this.stopAutoScroll('exhausted');
-                                return;
-                            }
-                        } else {
-                            this.scrollAttempts = 0;
-                            this.lastScrollHeight = newScrollHeight;
-                            // Scan for new images immediately when new content loads
-                            setTimeout(() => this.scanForImages(), 500);
-                        }
-                    }, 1500);
-                } else {
-                    // Continue scrolling
-                    window.scrollBy(0, 300);
-                    // Scan for images after each scroll
-                    setTimeout(() => this.scanForImages(), 500);
-                }
-            }, 2500);
+            this.autoScroller.start();
         }
 
         stopAutoScroll(reason: 'manual' | 'exhausted' = 'manual', preserveAutoSelection = false) {
             if (!preserveAutoSelection) this.autoSelection.disable();
-            this.isAutoScrolling = false;
-            this.autoScrollStopReason = reason;
-            this.autoScrollStoppedAt = Date.now();
-            if (this.scrollInterval) {
-                clearInterval(this.scrollInterval);
-                this.scrollInterval = null;
-            }
-            if (this.scanInterval) {
-                clearInterval(this.scanInterval);
-                this.scanInterval = null;
-            }
-            this.hideScrollIndicator();
-
-            // Do a final scan when stopping
-            setTimeout(() => this.scanForImages(), 500);
-        }
-
-        showScrollIndicator() {
-            const existing = document.getElementById('pinvault-scroll-indicator');
-            if (existing) existing.remove();
-
-            const indicator = document.createElement('div');
-            indicator.id = 'pinvault-scroll-indicator';
-            indicator.className = 'pinvault-scroll-indicator';
-            indicator.textContent = 'Auto scroll running...';
-            document.body.appendChild(indicator);
-        }
-
-        hideScrollIndicator() {
-            const indicator = document.getElementById('pinvault-scroll-indicator');
-            if (indicator) {
-                indicator.remove();
-            }
+            this.autoScroller.stop(reason);
         }
 
         setupMutationObserver() {
-            // Watch for dynamically loaded content
             this.observer = new MutationObserver((mutations) => {
+                if (Date.now() < this.scanSuppressedUntil) return;
                 let hasNewImages = false;
 
-                mutations.forEach((mutation) => {
-                    mutation.addedNodes.forEach((node) => {
-                        if (node.nodeType === Node.ELEMENT_NODE) {
-                            const el = node as Element;
-                            // Check if the node contains images
-                            const images = el.querySelectorAll ? el.querySelectorAll('img') : [];
-                            if (images.length > 0 || (el.tagName === 'IMG')) {
-                                hasNewImages = true;
-                            }
+                for (const mutation of mutations) {
+                    for (const node of mutation.addedNodes) {
+                        if (node.nodeType !== Node.ELEMENT_NODE || isOwnInjectedNode(node)) continue;
+                        const el = node as Element;
+                        if (el.tagName === 'IMG' || el.querySelector?.('img')) {
+                            hasNewImages = true;
+                            break;
                         }
-                    });
-                });
+                    }
+                    if (hasNewImages) break;
+                }
 
                 if (hasNewImages) {
-                    // Debounce the scan
                     clearTimeout(this.scanTimeout);
-                    this.scanTimeout = setTimeout(() => {
+                    this.scanTimeout = window.setTimeout(() => {
                         this.scanForImages();
-                    }, 500);
+                    }, 350);
                 }
             });
 
@@ -622,22 +534,17 @@ if (window.pinVaultContentLoaded) {
         }
 
         setupContextMenu() {
-            // Add right-click context menu for individual image downloads
             document.addEventListener('contextmenu', (e) => {
                 const target = e.target as HTMLElement;
                 const img = target.closest('img');
                 if (img && this.isValidPinterestImage(img)) {
-                    // Store reference for context menu action
                     this.contextMenuImage = img;
                 }
             });
         }
 
-        getSelectedImagesData(settings) {
-            const selectedData = this.session.getSelectedImagesData();
-            console.log(`Getting selected images data: ${this.session.selectedImages.size} selected images`);
-            console.log(`Returning ${selectedData.length} image data objects`);
-            return selectedData;
+        getSelectedImagesData(_settings?: unknown) {
+            return this.session.getSelectedImagesData();
         }
 
         getImagesInRange(startIndex = 0, endIndex = this.session.imageOrder.length) {
@@ -654,7 +561,7 @@ if (window.pinVaultContentLoaded) {
             return this.session.discardImagesBeforeIndex(startIndex);
         }
 
-        markImageStatus(imageId, status, error = null) {
+        markImageStatus(imageId: string, status: string, error: string | null = null) {
             this.session.markImageStatus(imageId, status, error);
         }
 
@@ -675,6 +582,7 @@ if (window.pinVaultContentLoaded) {
                 window.dispatchEvent(new CustomEvent('pinvaultImagesUpdated', {
                     detail: { total: this.session.imageElements.size, new: 0 }
                 }));
+                this.notifyPageStatsChanged();
             }
             return {
                 success: settlement.state === 'complete' || state !== null,
@@ -694,6 +602,4 @@ if (window.pinVaultContentLoaded) {
     }
 
 } // End of prevention check
-
-
 

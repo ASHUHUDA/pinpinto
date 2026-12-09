@@ -8,13 +8,13 @@ import { normalizeBatchDownloadMethod, normalizeDownloadAsZip } from '../shared/
 import { aria2WindowSummary, markAria2InFlightUncertain, submitAria2Window } from './aria2-batch-window';
 import { formatBatchOutputSummary } from './batch-output-summary';
 import { isTerminalBatchPhase, type BatchRunResult, type BatchTaskSnapshot } from '../shared/batch-task';
-import { type AutoBatchWindowRequest, type BatchCoordinatorHost, type CommitResponse, type DownloadImage, type StartBatchRequest, type TrackedDownloadInfo } from './batch-coordinator-types';
+import { type AutoBatchWindowRequest, type BatchCoordinatorHost, type DownloadImage, type StartBatchRequest, type TrackedDownloadInfo } from './batch-coordinator-types';
 import { applySettlement, createActiveWindow, integerOr, uniqueNumbers, windowSettlement } from './batch-window-state';
 import { rememberBounded, shouldBufferEarlyTerminal } from './early-terminal-buffer';
 import { cleanupOrphanBlobJobs, restoreTrackedDownloads } from './batch-recovery';
 import { sendTabMessage } from './tab-messaging';
 import { finalizeStoppedAutoBatch, shouldStopAutoBatch } from './auto-batch-stop-policy';
-import { recoverCompletedHostWork } from './batch-host-recovery';
+import { cancelBatchBlobJobs, commitAutoBatchWindow, reconcileBrowserDownloadId, recoverWindowHostWork } from './batch-window-lifecycle';
 import { IndividualDownloadQueue } from './individual-download-queue';
 import { createBatchIndividualDownloadQueue } from './batch-individual-adapter';
 
@@ -347,12 +347,18 @@ export class BatchCoordinator {
             }
             const requestedFilename = buildSingleDownloadPath(request.filename);
             await this.host.rememberRequestedFilename?.(request.sourceUrl, requestedFilename);
-            const downloadId = await chrome.downloads.download({
-                url: request.sourceUrl,
-                filename: requestedFilename,
-                conflictAction: 'uniquify',
-                saveAs: false
-            });
+            let downloadId: number;
+            try {
+                downloadId = await chrome.downloads.download({
+                    url: request.sourceUrl,
+                    filename: requestedFilename,
+                    conflictAction: 'uniquify',
+                    saveAs: false
+                });
+            } catch (error) {
+                await this.host.discardRequestedFilename?.(request.sourceUrl).catch(() => {});
+                throw error;
+            }
             const latest = this.taskManager.getSnapshot();
             if (!latest?.activeWindow || latest.jobId !== request.jobId || isTerminalBatchPhase(latest.phase)) {
                 await chrome.downloads.cancel(downloadId).catch(() => {});
@@ -486,46 +492,11 @@ export class BatchCoordinator {
     }
 
     private async commitAutoWindow(snapshot: BatchTaskSnapshot): Promise<void> {
-        const activeWindow = snapshot.activeWindow;
-        if (!activeWindow || snapshot.targetTabId === null) return this.fail(snapshot.jobId, '目标标签页不可用。');
-        const response = await sendTabMessage(snapshot.targetTabId, {
-            action: 'commitAutoBatchWindow',
-            jobId: snapshot.jobId,
-            startOffset: activeWindow.startOffset,
-            endOffset: activeWindow.endOffset
-        }) as CommitResponse | null;
-        const valid = response?.success === true
-            && response.baseOffset === activeWindow.endOffset
-            && Number.isInteger(response.retainedCount)
-            && (response.retainedCount as number) >= 0
-            && (response.retainedCount as number) <= 2 * snapshot.autoBatchLimit;
-        if (!valid) {
-            await this.taskManager.mutate(snapshot.jobId, (current) => ({
-                activeWindow: current.activeWindow ? {
-                    ...current.activeWindow,
-                    contentCommitState: {
-                        ...current.activeWindow.contentCommitState,
-                        state: 'failed',
-                        error: response?.error || 'Compaction acknowledgement was invalid.'
-                    }
-                } : null
-            }));
-            await this.fail(snapshot.jobId, response?.error || '页面压缩确认无效。');
-            return;
-        }
-        await this.taskManager.mutate(snapshot.jobId, (current) => ({
-            activeWindow: current.activeWindow ? {
-                ...current.activeWindow,
-                contentCommitState: {
-                    ...current.activeWindow.contentCommitState,
-                    state: 'acknowledged',
-                    acknowledgedBaseOffset: response.baseOffset as number,
-                    retainedCount: response.retainedCount as number
-                }
-            } : null
-        }));
-        const acknowledged = this.taskManager.getSnapshot();
-        if (acknowledged) await this.acceptSettledWindow(acknowledged);
+        await commitAutoBatchWindow({
+            taskManager: this.taskManager,
+            fail: (jobId, error, phase) => this.fail(jobId, error, phase),
+            onAcknowledged: (acknowledged) => this.acceptSettledWindow(acknowledged)
+        }, snapshot);
     }
 
     private async acceptSettledWindow(snapshot: BatchTaskSnapshot): Promise<void> {
@@ -643,34 +614,20 @@ export class BatchCoordinator {
     }
 
     private async reconcileDownloadId(downloadId: number, missingIsFailure: boolean): Promise<void> {
-        try {
-            const items = await chrome.downloads.search({ id: downloadId });
-            const item = items[0];
-            if (item?.state === 'complete' || item?.state === 'interrupted') {
-                await this.settleBrowserDownload(downloadId, item.state, this.host.activeDownloads.get(downloadId));
-            } else if (!item && missingIsFailure) {
-                await this.settleBrowserDownload(downloadId, 'missing', this.host.activeDownloads.get(downloadId));
-            }
-        } catch {
-            if (missingIsFailure) await this.settleBrowserDownload(downloadId, 'missing', this.host.activeDownloads.get(downloadId));
-        }
+        await reconcileBrowserDownloadId(this.host, downloadId, missingIsFailure, (id, state) => (
+            this.settleBrowserDownload(id, state, this.host.activeDownloads.get(id))
+        ));
     }
 
     private async recoverHostWork(snapshot: BatchTaskSnapshot): Promise<void> {
         this.processingWindow = true;
         try {
-            await recoverCompletedHostWork({
-                blobHost: this.host.blobHost,
+            await recoverWindowHostWork({
+                host: this.host,
                 requestFallbackDownload: (request) => this.requestFallbackDownload(request),
-                recordRunResult: (jobId, result, settings) => this.recordRunResult(jobId, result, settings)
+                recordRunResult: (jobId, result, settings) => this.recordRunResult(jobId, result, settings),
+                fail: (jobId, error, phase) => this.fail(jobId, error, phase)
             }, snapshot);
-        } catch (error) {
-            const hostJobId = snapshot.activeWindow?.hostJobId;
-            if (hostJobId) {
-                await this.host.blobHost.cancel(hostJobId).catch(() => {});
-                await this.host.blobHost.release(hostJobId).catch(() => {});
-            }
-            await this.fail(snapshot.jobId, error instanceof Error ? error.message : String(error), 'interrupted');
         } finally {
             this.processingWindow = false;
             await this.queueWindowProgress(snapshot.jobId);
@@ -684,13 +641,7 @@ export class BatchCoordinator {
     }
 
     private async cancelBlobJobs(batchJobId: string): Promise<void> {
-        const blobJobIds = await this.host.blobHost.listActiveJobs().catch(() => []);
-        await Promise.all(blobJobIds.filter((jobId) => (
-            jobId.startsWith(`${batchJobId}:zip:`) || jobId.startsWith(`${batchJobId}:file:`)
-        )).map(async (jobId) => {
-            await this.host.blobHost.cancel(jobId).catch(() => {});
-            await this.host.blobHost.release(jobId).catch(() => {});
-        }));
+        await cancelBatchBlobJobs(this.host, batchJobId);
     }
 }
 
